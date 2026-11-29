@@ -54,3 +54,6 @@ web/playwright-report/
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# Claude Worktrees
+.claude/worktrees
