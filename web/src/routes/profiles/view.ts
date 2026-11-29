@@ -681,9 +681,40 @@ export function mmprojOf(file: string, local: readonly LocalModelFile[]): string
 	return m?.mmproj ? `${m.path}/${m.mmproj}` : '';
 }
 
+const localFile = (file: string, local: readonly LocalModelFile[]) =>
+	local.find((l) => file === l.path || file.startsWith(`${l.path}/`));
+
+/** Upstream's batch sizes when a profile sets none. */
+const DEFAULT_BATCH = 2048;
+const DEFAULT_UBATCH = 512;
+
+/**
+ * A decision model reads its whole input in one micro-batch, so one smaller than the context fails
+ * on longer inputs with a 500. Says so; an unknown file stays silent.
+ */
+export function decisionBatchWarning(
+	form: Pick<Form, 'modelFile' | 'ctx' | 'batch' | 'ubatch'>,
+	local: readonly LocalModelFile[] | null
+): string {
+	if (!local || !localFile(form.modelFile, local)?.metadata?.decision_type) return '';
+	const ctx = Number(form.ctx);
+	const limit = Math.min(
+		Number(form.batch || DEFAULT_BATCH),
+		Number(form.ubatch || DEFAULT_UBATCH)
+	);
+	if (!(ctx > 0) || limit >= ctx) return '';
+	return `A decision model reads its whole input in one batch: set Batch and Micro-batch to ${ctx}, the context, or inputs past ${limit} tokens fail.`;
+}
+
+/** Sizes a new decision model's batches to its context, which is what it needs. */
+export function withDecisionBatch(form: Form, local: readonly LocalModelFile[]): Form {
+	if (!localFile(form.modelFile, local)?.metadata?.decision_type) return form;
+	return { ...form, batch: form.ctx, ubatch: form.ctx };
+}
+
 /** A new profile's context: past what the model was trained for, slots are capped but memory is not. */
 export function defaultCtx(file: string, local: readonly LocalModelFile[]): number {
-	const model = local.find((l) => file === l.path || file.startsWith(`${l.path}/`));
+	const model = localFile(file, local);
 	const trained = model?.metadata?.context_length ?? 0;
 	return trained > 0 ? Math.min(DEFAULT_CTX, trained) : DEFAULT_CTX;
 }

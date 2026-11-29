@@ -22,5 +22,8 @@
   { "repo": "unsloth/Qwen3.8-Flash-Next-GGUF", "name": "Qwen3.8 Flash Next", "tags": ["chat", "vision", "moe"], "description": "Large mixture-of-experts Qwen with vision. From about 62 GB, and 104 GB at UD-Q4_K_XL, for 128 GB machines." },
   { "repo": "unsloth/GLM-5.3-Flash-GGUF", "name": "GLM-5.3 Flash", "tags": ["chat", "vision", "moe"], "description": "Very large mixture-of-experts model with MTP heads and vision. From about 87 GB, for 128 GB machines." },
   { "repo": "ggml-org/embeddinggemma-2-GGUF", "name": "EmbeddingGemma 2", "tags": ["embedding"], "description": "Small embedding model for search and RAG. Serve it with --embeddings." },
-  { "repo": "ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF", "name": "Qwen3 Reranker 0.6B", "tags": ["embedding"], "description": "Small reranker for search and RAG, under 1 GB. Serve it with --rerank." }
+  { "repo": "ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF", "name": "Qwen3 Reranker 0.6B", "tags": ["embedding"], "description": "Small reranker for search and RAG, under 1 GB. Serve it with --rerank." },
+  { "repo": "ggml-org/Julia-1-GGUF", "name": "Julia-1", "tags": ["decision"], "description": "Tiny decision model: typed questions in, probabilities out, at /v1/systemone. 168 MB at Q8_0, fast on the CPU." },
+  { "repo": "ggml-org/Kev-0.8B-GGUF", "name": "Kev 0.8B", "tags": ["decision"], "description": "Small decision model on Qwen3.5 0.8B, at /v1/systemone. About 0.8 GB at Q8_0." },
+  { "repo": "ggml-org/Kev-4B-GGUF", "name": "Kev 4B", "tags": ["decision"], "description": "Decision model on Qwen3.5 4B, more accurate outside its training domain. About 3 GB at Q4_K_M." }
 ]

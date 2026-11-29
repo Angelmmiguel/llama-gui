@@ -255,8 +255,20 @@ func (m *meter) settle(cancelled bool) {
 	if !m.sse && !m.bufOver {
 		if t, ok := llama.ParseTimings(m.buf); ok {
 			m.timings = t
+		} else if n := inputTokens(m.buf); n > 0 {
+			m.timings.PromptN = n // a decision model's answer, which has usage and no timings
 		}
 	}
+}
+
+func inputTokens(body []byte) int {
+	var d struct {
+		Usage struct {
+			InputTokens int `json:"input_tokens"`
+		} `json:"usage"`
+	}
+	_ = json.Unmarshal(body, &d)
+	return d.Usage.InputTokens
 }
 
 func (m *meter) result(end time.Time) RequestRecord {

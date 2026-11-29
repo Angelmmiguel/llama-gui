@@ -50,6 +50,7 @@ var listFilters = map[string]string{
 	"embedding": "feature-extraction",
 	"code":      "",
 	"moe":       "",
+	"decision":  "decision-model",
 }
 
 var (

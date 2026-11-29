@@ -125,6 +125,14 @@ func TestRouteTable(t *testing.T) {
 		{"GET", "/models", "*/*", "proxy", "/models"},
 		{"GET", "/props", "*/*", "proxy", "/props"},
 		{"POST", "/v1/chat/completions", "*/*", "proxy", "/v1/chat/completions"},
+		{"POST", "/v1/systemone", "*/*", "proxy", "/v1/systemone"},
+
+		// OpenRouter's decision paths are under /api/ but belong to the proxy.
+		{"POST", "/api/alpha/decisions", "*/*", "proxy", "/api/alpha/decisions"},
+		{"OPTIONS", "/api/alpha/decisions", "*/*", "proxy", "/api/alpha/decisions"},
+		{"POST", "/api/v1/systemone", "*/*", "proxy", "/api/v1/systemone"},
+		{"POST", "/api/alpha/decisions/x", "*/*", "api", "/api/alpha/decisions/x"},
+		{"POST", "/api/alpha/extractions", "*/*", "api", "/api/alpha/extractions"},
 		{"GET", "/", "*/*", "proxy", "/"},
 		{"GET", "/", "", "proxy", "/"},
 		{"POST", "/", html, "proxy", "/"},

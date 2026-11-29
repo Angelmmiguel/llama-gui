@@ -621,6 +621,7 @@
 				></span>
 				<span class="name ellipsis">{m.name}</span>
 				{#if m.metadata?.mtp_layers}<Tag tone="soft">MTP</Tag>{/if}
+				{#if m.metadata?.decision_type}<Tag tone="soft">Decision</Tag>{/if}
 			</span>
 			<span class="mono dim ellipsis tiny">{m.path}</span>
 		</div>

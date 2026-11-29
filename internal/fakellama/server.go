@@ -136,6 +136,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/completions", func(w http.ResponseWriter, r *http.Request) { s.handleGenerate(w, r, kindCompletion) })
 	mux.HandleFunc("POST /infill", func(w http.ResponseWriter, r *http.Request) { s.handleGenerate(w, r, kindInfill) })
 	mux.HandleFunc("POST /v1/embeddings", s.handleEmbeddings)
+	mux.HandleFunc("POST /v1/systemone", s.handleSystemOne)
 	return mux
 }
 

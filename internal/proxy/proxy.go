@@ -63,6 +63,7 @@ type ctxKey struct{}
 // ReverseProxy calls Rewrite and ModifyResponse and reads the body from there.
 type exchange struct {
 	upstream *url.URL
+	endpoint string // what the client asked for, which a translated request no longer shows
 	autoload bool
 	measured bool
 	meter
@@ -103,10 +104,22 @@ func New(opts Options) *Proxy {
 }
 
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	switch r.URL.Path {
+	case DecisionsPath:
+		p.serveDecisions(w, r)
+	case SystemOneAliasPath:
+		p.serve(w, withPath(r, systemOnePath), r.URL.Path)
+	default:
+		p.serve(w, r, r.URL.Path)
+	}
+}
+
+// serve forwards r, recording it under endpoint.
+func (p *Proxy) serve(w http.ResponseWriter, r *http.Request, endpoint string) {
 	if p.refuseCrossSite(w, r) {
 		return
 	}
-	ex := &exchange{measured: isMeasured(r)}
+	ex := &exchange{endpoint: endpoint, measured: isMeasured(r)}
 	ex.meter = meter{started: p.opts.Clock(), now: p.opts.Clock, capture: p.opts.Capture, maxCapture: p.opts.MaxBodyCapture}
 
 	if reason := p.paused.Load(); reason != nil {
@@ -167,7 +180,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if ex.measured {
 		// The upload is the client's time, so the clock starts here.
 		ex.started = p.opts.Clock()
-		ex.entry = p.reg.add(ex.model, r.URL.Path, ex.started, cancel)
+		ex.entry = p.reg.add(ex.model, ex.endpoint, ex.started, cancel)
 		ex.onFirstByte = func() { p.reg.responding(ex.entry) }
 		p.touch(ex.model)
 		defer func() {
@@ -263,7 +276,7 @@ func writeDown(w http.ResponseWriter) {
 func writeError(w http.ResponseWriter, status int, typ, msg string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": status, "message": msg, "type": typ}})
+	_, _ = w.Write(errorBody(status, typ, msg))
 }
 
 func (p *Proxy) record(r *http.Request, ex *exchange, a *assignment) {
@@ -276,7 +289,7 @@ func (p *Proxy) record(r *http.Request, ex *exchange, a *assignment) {
 	} else {
 		rec.ID = p.reg.nextID()
 	}
-	rec.Method, rec.Endpoint = r.Method, r.URL.Path
+	rec.Method, rec.Endpoint = r.Method, ex.endpoint
 	if a != nil {
 		rec.Slot, rec.Task = a.slot, a.task
 	}
@@ -291,7 +304,7 @@ func (p *Proxy) record(r *http.Request, ex *exchange, a *assignment) {
 var measuredPaths = map[string]bool{
 	"/v1/chat/completions": true, "/chat/completions": true, "/v1/completions": true, "/completion": true,
 	"/completions": true, "/v1/messages": true, "/v1/responses": true, "/v1/embeddings": true,
-	"/embeddings": true, "/embedding": true, "/infill": true, "/rerank": true, "/v1/rerank": true, "/tts": true,
+	"/embeddings": true, "/embedding": true, "/infill": true, "/rerank": true, "/v1/rerank": true, "/tts": true, systemOnePath: true,
 }
 
 func isMeasured(r *http.Request) bool {

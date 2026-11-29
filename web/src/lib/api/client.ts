@@ -264,7 +264,7 @@ export interface LocalModelFile {
 	files: string[];
 	mmproj?: string;
 	shards?: number;
-	metadata?: { context_length?: number; mtp_layers?: number };
+	metadata?: { context_length?: number; mtp_layers?: number; decision_type?: string };
 }
 
 export interface MemoryDevice {
@@ -532,6 +532,8 @@ export interface GgufMetadata {
 	is_moe: boolean;
 	/** Multi Token Prediction heads in this file. */
 	mtp_layers?: number;
+	/** Set on a decision model, which answers at `/v1/systemone`: laya, openjev, lev or kev. */
+	decision_type?: string;
 	[key: string]: unknown;
 }
 

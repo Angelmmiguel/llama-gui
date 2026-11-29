@@ -49,6 +49,7 @@
 		resolveModelPath,
 		toProfile,
 		defaultCtx,
+		withDecisionBatch,
 		isNotRunning,
 		mlockFlag,
 		unsupportedFields,
@@ -167,7 +168,10 @@
 	}
 
 	function startNew(modelFile = '') {
-		const next = newForm(modelFile, defaultCtx(modelFile, local ?? []));
+		const next = withDecisionBatch(
+			newForm(modelFile, defaultCtx(modelFile, local ?? [])),
+			local ?? []
+		);
 		defaultedCtx = next.ctx;
 		if (modelFile && local) next.mmproj = mmprojOf(modelFile, local);
 		baseline = next;
@@ -188,6 +192,9 @@
 			if (form && form.ctx === defaultedCtx) {
 				form.ctx = next;
 				defaultedCtx = next;
+				const sized = withDecisionBatch(form, local ?? []);
+				form.batch = sized.batch;
+				form.ubatch = sized.ubatch;
 			}
 		});
 	});

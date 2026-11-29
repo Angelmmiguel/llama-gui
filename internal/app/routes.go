@@ -7,13 +7,15 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+
+	"github.com/Angelmmiguel/llama-gui/internal/proxy"
 )
 
 // routes is the one place requests are split between the dashboard, the API and
 // the router. It is a plain switch rather than a ServeMux because the mux
 // answers unclean paths with a redirect, and proxied paths must reach upstream
 // as the client sent them.
-func routes(allowedHosts []string, apiHandler, ui, proxy http.Handler) http.Handler {
+func routes(allowedHosts []string, apiHandler, ui, upstream http.Handler) http.Handler {
 	stripped := http.StripPrefix("/ui", ui)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if host := hostName(r.Host); !hostAllowed(host, allowedHosts) {
@@ -30,12 +32,14 @@ func routes(allowedHosts []string, apiHandler, ui, proxy http.Handler) http.Hand
 			http.Redirect(w, r, target, http.StatusFound) //nolint:gosec // G710: the target is a fixed local path; only the query is carried over.
 		case strings.HasPrefix(path, "/ui/"):
 			stripped.ServeHTTP(w, r)
+		case path == proxy.DecisionsPath || path == proxy.SystemOneAliasPath:
+			upstream.ServeHTTP(w, r)
 		case strings.HasPrefix(path, "/api/"):
 			apiHandler.ServeHTTP(w, r)
 		case path == "/" && r.Method == http.MethodGet && acceptsHTML(r):
 			http.Redirect(w, r, "/ui/", http.StatusFound)
 		default:
-			proxy.ServeHTTP(w, r)
+			upstream.ServeHTTP(w, r)
 		}
 	})
 }

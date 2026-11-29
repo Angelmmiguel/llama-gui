@@ -318,6 +318,21 @@ Order keeps a usable product at each step: M3 is already a working managed llama
 - [x] Requests keeps its place when a filter changes
 - [x] Range filter on the Overview charts, from a stored history
 
+### Decision models
+
+llama.cpp answers decision models (Julia-1, Laya, Kev, lev, OpenJev, Clef) at `/v1/systemone` since
+PR #29818 (`v0.6.0`). Checked on `b12843` (CPU) with Julia-1 in router mode, next to a chat model.
+
+- [x] `/v1/systemone` is an inference route: measured, kept awake, allowed for allowed origins
+- [x] OpenRouter's Decisions API at `/api/alpha/decisions`, translated to and from System One
+- [x] OpenRouter's `/api/v1/systemone`, forwarded unchanged
+- [x] Library: decision models in the catalog, a Decision tag and filter, `decision_type` from the header
+- [x] Profiles: a decision model's batches default to its context, which long inputs need
+- [ ] OpenRouter `assets` and image parts for models with `--mmproj` (OpenJev)
+- [ ] Mark builds older than decision support in the Builds selector, once the first tag is pinned down
+- [ ] A Decisions example on a model's page, like the Playground for chat
+- [ ] Chat models at `/v1/systemone`, if upstream merges a model-agnostic version (draft #29832)
+
 ## Future features
 
 Not part of the milestones above.
