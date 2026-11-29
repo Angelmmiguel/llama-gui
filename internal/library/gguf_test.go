@@ -85,6 +85,38 @@ func TestParseGGUF(t *testing.T) {
 	}
 }
 
+func TestParseGGUFLayerKinds(t *testing.T) {
+	b := &ggufBuilder{}
+	b.kvStr("general.architecture", "hybrid")
+	b.kvU32("hybrid.block_count", 4)
+	b.kvU32("hybrid.attention.head_count", 8)
+	b.key("hybrid.attention.head_count_kv", 9)
+	b.u32(4)
+	b.u64(4)
+	for _, v := range []uint32{0, 2, 0, 1} {
+		b.u32(v)
+	}
+	b.key("hybrid.attention.sliding_window_pattern", 9) // bools
+	b.u32(7)
+	b.u64(4)
+	b.buf.Write([]byte{1, 1, 0, 1})
+	b.kvU32("hybrid.attention.sliding_window", 512)
+	b.kvU32("hybrid.full_attention_interval", 4)
+	b.kvU32("hybrid.ssm.conv_kernel", 4)
+	b.kvU32("hybrid.ssm.inner_size", 4096)
+	b.kvU32("hybrid.ssm.state_size", 128)
+	b.kvU32("hybrid.ssm.group_count", 16)
+	m, err := ParseGGUF(bytes.NewReader(b.bytes(3, 0)), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.HeadCountKV != 2 || m.KVHeadsTotal != 3 || m.AttentionLayers != 2 || m.SlidingLayers != 3 ||
+		m.SlidingWindow != 512 || m.FullAttentionInterval != 4 || m.SSMConvKernel != 4 ||
+		m.SSMInnerSize != 4096 || m.SSMStateSize != 128 || m.SSMGroupCount != 16 {
+		t.Errorf("%+v", m)
+	}
+}
+
 func TestParseGGUFMMProj(t *testing.T) {
 	b := &ggufBuilder{}
 	b.kvStr("general.architecture", "clip")

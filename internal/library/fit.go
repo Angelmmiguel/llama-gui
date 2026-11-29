@@ -12,11 +12,20 @@ const (
 )
 
 const (
-	computeBase     = 800_000_000 // compute buffer: 0.8 GB plus a context-linked term, as in the design
-	computePerCtx   = 700_000_000.0 / 65536
+	// The compute buffer is a base plus a context-linked term. With flash attention, llama.cpp's
+	// default on GPUs, it barely grows with context: a 9B model measured 0.13 GB at 16k cells.
+	computeBase     = 300_000_000
+	computePerCtx   = 150_000_000.0 / 65536
 	kvCellPad       = 256 // llama.cpp pads the KV cache to a multiple of this many cells
+	ubatch          = 512 // llama-server's default -ub, which the sliding-window cache keeps room for
 	fallbackKVPerGB = 16 << 10
+	recurrentElem   = 4 // recurrent state is f32 whatever the cache type
 )
+
+// swaPeriods are the architectures whose header gives a sliding window but not the pattern: one
+// layer in every n attends to all of the context and the others only to the window, as llama.cpp
+// hard-codes them.
+var swaPeriods = map[string]int{"gemma2": 2, "gemma3": 6, "cohere2": 4, "gpt-oss": 2}
 
 // Hardware is the memory available to models. VRAMBytes is the sum over GPUs, zero for host-only.
 // HeadroomBytes is kept free on each device for the desktop, driver and other processes.
@@ -62,14 +71,15 @@ func cacheElemSize(t string) float64 {
 // Estimate predicts the memory a model needs. ctx is the context per slot and parallel the slot
 // count, because llama-server's -c is the total and splits it across slots (pass -c / -np).
 //
-// KV is cells x layers x (K head dim + V head dim) x KV heads x element size, which is what
-// llama.cpp allocates for an unquantised-attention model. It overestimates models with sliding-window
-// layers (Gemma 3) and with per-layer KV head counts (the largest is used), and ignores padding
-// beyond 256 cells; Calibrate replaces it once the router has measured the model. Weights are the
-// file size, and the compute buffer is a flat 0.8 GB plus 0.7 GB per 64k cells.
+// KV is cells x KV heads x (K head dim + V head dim) x element size, summed over the layers that
+// attend, which is what llama.cpp allocates. Recurrent layers of hybrid models (Qwen3-Next, Jamba,
+// Nemotron-H) keep a fixed state per slot instead, and sliding-window layers (Gemma 3, gpt-oss) only
+// the window. Padding beyond 256 cells is ignored; Calibrate replaces the estimate once the router
+// has measured the model. Weights are the file size, and the compute buffer is 0.3 GB plus 0.15 GB
+// per 64k cells.
 func Estimate(meta Metadata, fileBytes int64, ctx int, cacheTypeK, cacheTypeV string, parallel int, hw Hardware) Fit {
-	cells := int64(max(ctx, 0)) * int64(max(parallel, 1))
-	cells = (cells + kvCellPad - 1) / kvCellPad * kvCellPad
+	parallel = max(parallel, 1)
+	cells := padCells(int64(max(ctx, 0)) * int64(parallel))
 
 	f := Fit{WeightsBytes: fileBytes, MoE: meta.IsMoE || meta.ExpertCount > 1}
 	nKV := meta.HeadCountKV
@@ -84,10 +94,38 @@ func Estimate(meta Metadata, fileBytes int64, ctx int, cacheTypeK, cacheTypeV st
 	if vHead == 0 {
 		vHead = kHead
 	}
-	if meta.BlockCount > 0 && nKV > 0 && kHead > 0 {
-		perCell := float64(meta.BlockCount) * float64(nKV) *
-			(float64(kHead)*cacheElemSize(cacheTypeK) + float64(vHead)*cacheElemSize(cacheTypeV))
-		f.KVBytes = int64(perCell * float64(cells))
+	recurrent := meta.SSMInnerSize > 0 && meta.SSMStateSize > 0
+	attnLayers, heads := meta.BlockCount, meta.BlockCount*nKV
+	switch {
+	case meta.KVHeadsTotal > 0:
+		attnLayers, heads = meta.AttentionLayers, meta.KVHeadsTotal
+	case meta.FullAttentionInterval > 1:
+		attnLayers = meta.BlockCount / meta.FullAttentionInterval
+		heads = attnLayers * nKV
+	case recurrent && meta.HeadCount == 0:
+		attnLayers, heads = 0, 0 // a pure state-space model such as Mamba
+	}
+	if meta.BlockCount > 0 && ((heads > 0 && kHead > 0) || (recurrent && heads == 0)) {
+		var kv float64
+		if attnLayers > 0 {
+			perHead := float64(kHead)*cacheElemSize(cacheTypeK) + float64(vHead)*cacheElemSize(cacheTypeV)
+			perLayer := float64(heads) / float64(attnLayers) * perHead
+			swa := slidingLayers(meta, attnLayers)
+			window := min(cells, padCells(int64(meta.SlidingWindow)*int64(parallel)+ubatch))
+			kv = perLayer * (float64(attnLayers-swa)*float64(cells) + float64(swa)*float64(window))
+		}
+		if recurrent {
+			// Layers that do not attend are recurrent; a hybrid with both in every layer (Falcon-H1)
+			// has no layer left over, so all of them count.
+			layers := meta.BlockCount - attnLayers
+			if layers <= 0 {
+				layers = meta.BlockCount
+			}
+			conv := max(meta.SSMConvKernel-1, 0) * (meta.SSMInnerSize + 2*meta.SSMGroupCount*meta.SSMStateSize)
+			state := meta.SSMStateSize * meta.SSMInnerSize
+			kv += float64(layers) * float64(parallel) * float64(conv+state) * recurrentElem
+		}
+		f.KVBytes = int64(kv)
 	} else {
 		perCell := float64(fileBytes) / 1e9 * fallbackKVPerGB * (cacheElemSize(cacheTypeK) + cacheElemSize(cacheTypeV)) / 4
 		f.KVBytes = int64(perCell * float64(cells))
@@ -96,6 +134,22 @@ func Estimate(meta Metadata, fileBytes int64, ctx int, cacheTypeK, cacheTypeV st
 	f.ComputeBytes = computeBase + int64(computePerCtx*float64(cells))
 	f.finish(hw)
 	return f
+}
+
+func padCells(n int64) int64 { return (n + kvCellPad - 1) / kvCellPad * kvCellPad }
+
+// slidingLayers is how many of the attention layers only keep the sliding window.
+func slidingLayers(meta Metadata, attnLayers int) int {
+	if meta.SlidingWindow <= 0 {
+		return 0
+	}
+	if meta.SlidingLayers > 0 {
+		return min(meta.SlidingLayers, attnLayers)
+	}
+	if n := swaPeriods[meta.Architecture]; n > 0 {
+		return attnLayers - attnLayers/n
+	}
+	return 0
 }
 
 // finish sums the total and picks the verdict.

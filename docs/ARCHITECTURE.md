@@ -99,6 +99,14 @@ Captured from a real `b12132` CPU build in `debian:13-slim`; the raw responses a
   `next_token[0].n_decoded` split it into cached, prefilled and generated. Once idle, the two prompt
   counters reset to 0 and `n_prompt_tokens` is what remains cached. `id_task` stays set after finishing.
 - **Metrics.** Prometheus text, counters and gauges under `llamacpp:`. No KV metric and no TTFT.
+- **Memory a model allocates.** The KV cache only exists for layers that attend. Hybrid models give
+  `<arch>.full_attention_interval` (Qwen3-Next and Qwen3.5: one in four), or per-layer
+  `attention.head_count_kv` arrays with zeros (Nemotron-H, Jamba). Their recurrent layers keep a fixed f32
+  state per slot sized by `ssm.{conv_kernel,inner_size,state_size,group_count}`. Sliding-window layers
+  keep `attention.sliding_window` × slots + `-ub` cells: the per-layer bool pattern when the header has
+  one, else a period llama.cpp hard-codes (Gemma 2: 2, Gemma 3: 6, Cohere 2: 4, gpt-oss: 2). With flash
+  attention, the GPU default, the compute buffer barely grows with context (0.13 GB for a 9B at 16k).
+  `memory.*.context` includes the recurrent state.
 - **Responses.** The last SSE chunk (or the JSON body) carries `timings`: `cache_n`, `prompt_n`,
   `prompt_ms`, `predicted_n`, `predicted_ms`, `predicted_per_second`. `usage` is non-stream or opt-in.
 - **Cancellation.** Closing the proxied connection stops generation (confirmed by test).

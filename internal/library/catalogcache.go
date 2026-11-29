@@ -14,6 +14,9 @@ const (
 	// repos, whose files rarely change, and an old answer is still a useful one.
 	catalogTTL     = 24 * time.Hour
 	catalogRefresh = 2 * time.Minute
+	// catalogFormat changes whenever Metadata gains a field the estimates read, so a snapshot
+	// saved without it is read again from the hub instead of judged by it.
+	catalogFormat = 2
 )
 
 // CatalogHub answers for the starter catalog's repos from what it has kept, so opening the Library
@@ -36,8 +39,9 @@ type CatalogHub struct {
 }
 
 type catalogSnapshot struct {
-	At    time.Time              `json:"at"`
-	Repos map[string]catalogRepo `json:"repos"`
+	Format int                    `json:"format"`
+	At     time.Time              `json:"at"`
+	Repos  map[string]catalogRepo `json:"repos"`
 }
 
 type catalogRepo struct {
@@ -50,13 +54,13 @@ type catalogRepo struct {
 func NewCatalogHub(ctx context.Context, client *Client, saved []byte, save func(ctx context.Context, data []byte) error, log *slog.Logger) *CatalogHub {
 	h := &CatalogHub{
 		Client: client, entries: Catalog(), known: map[string]bool{}, save: save, log: log, now: time.Now, ctx: ctx,
-		snapshot: catalogSnapshot{Repos: map[string]catalogRepo{}},
+		snapshot: catalogSnapshot{Format: catalogFormat, Repos: map[string]catalogRepo{}},
 	}
 	for _, e := range h.entries {
 		h.known[e.Repo] = true
 	}
 	var old catalogSnapshot
-	if len(saved) > 0 && json.Unmarshal(saved, &old) == nil && old.Repos != nil {
+	if len(saved) > 0 && json.Unmarshal(saved, &old) == nil && old.Repos != nil && old.Format == catalogFormat {
 		// A repo that left the catalog has no more use.
 		maps.DeleteFunc(old.Repos, func(repo string, _ catalogRepo) bool { return !h.known[repo] })
 		h.snapshot = old
