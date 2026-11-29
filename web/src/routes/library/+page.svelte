@@ -65,6 +65,7 @@
 		fitScale,
 		fitTotal,
 		headroomLabel,
+		fitKey,
 		hubKey,
 		hubProblem,
 		isActive,
@@ -140,6 +141,8 @@
 	// Rows of a plain search, as each one's lookup comes back.
 	let lookups = $state<Record<string, RepoRow>>({});
 	let lookupErrors = $state<Record<string, string>>({});
+	// The fit each lookup was judged at. Only the lookups' effect reads it, untracked.
+	const lookedUpAt: Record<string, string> = {};
 	let jobs = $state<DownloadJob[]>([]);
 	let disk = $state<LibraryDisk | null>(null);
 	let diskError = $state('');
@@ -359,15 +362,20 @@
 	$effect(() => {
 		const rows = hub?.source === 'search' ? hub.results : [];
 		const params = fitQuery;
+		const fit = fitKey(params);
 		const controller = new AbortController();
-		// Loading more must not ask again for the rows already answered.
-		const pending = untrack(() => rows.map((r) => r.repo).filter((repo) => !lookups[repo]));
+		// Loading more must not ask again for the rows already answered, but another context or
+		// cache type must: their fits were judged at the old one. They show it until then.
+		const pending = untrack(() =>
+			rows.map((r) => r.repo).filter((repo) => !lookups[repo] || lookedUpAt[repo] !== fit)
+		);
 		const worker = async () => {
 			for (let repo = pending.shift(); repo !== undefined; repo = pending.shift()) {
 				try {
 					const res = await getLibraryRepo(repo, params, controller.signal);
 					if (controller.signal.aborted) return;
 					lookups[repo] = res.repo;
+					lookedUpAt[repo] = fit;
 				} catch (e) {
 					if (controller.signal.aborted) return;
 					lookupErrors[repo] = errorText(e);

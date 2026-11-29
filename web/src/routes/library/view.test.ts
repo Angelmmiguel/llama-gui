@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { DownloadJob, GgufMetadata, LibraryFit, LocalModel } from '$lib/api/client';
 import {
 	displayTags,
+	fitKey,
 	hubKey,
 	jobView,
 	loadView,
@@ -402,5 +403,11 @@ describe('what a Hugging Face list answers', () => {
 		expect(hubKey('qwen', undefined)).toBe(hubKey('qwen', undefined));
 		expect(hubKey('qwen', undefined)).not.toBe(hubKey('gemma', undefined));
 		expect(hubKey('qwen', 'vision')).not.toBe(hubKey('qwen', undefined));
+	});
+
+	it('judges fits by the context and the cache type', () => {
+		expect(fitKey({ ctx: 8192, kv: 'f16' })).toBe(fitKey({ ctx: 8192, kv: 'f16' }));
+		expect(fitKey({ ctx: 8192, kv: 'f16' })).not.toBe(fitKey({ ctx: 32768, kv: 'f16' }));
+		expect(fitKey({ ctx: 8192, kv: 'f16' })).not.toBe(fitKey({ ctx: 8192, kv: 'q8_0' }));
 	});
 });
