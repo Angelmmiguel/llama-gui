@@ -1,6 +1,7 @@
 package library
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -92,6 +93,17 @@ func TestCatalogHubAnswersFromWhatItKept(t *testing.T) {
 	}
 	if again[0].Meta.BlockCount != 12 || len(again[0].Variants) != 1 {
 		t.Errorf("%+v", again[0])
+	}
+
+	// A snapshot from before the metadata it holds changed shape is asked for again.
+	down.Store(false)
+	old := bytes.Replace(store.bytes(), []byte(`"format":2`), []byte(`"format":1`), 1)
+	third := NewCatalogHub(ctx, NewClient(srv.Client(), srv.URL, ""), old, store.save, quietLog())
+	if _, err := third.Candidates(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if hits.Load() == asked {
+		t.Error("an old snapshot was used as it is")
 	}
 }
 

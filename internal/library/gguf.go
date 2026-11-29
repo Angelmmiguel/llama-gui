@@ -41,14 +41,29 @@ type Metadata struct {
 	EmbeddingLength int    `json:"embedding_length"`
 	HeadCount       int    `json:"head_count"`
 	HeadCountKV     int    `json:"head_count_kv"` // the largest per-layer value when it varies
-	KeyLength       int    `json:"key_length"`    // per-head K dimension, 0 when absent
-	ValueLength     int    `json:"value_length"`
-	ExpertCount     int    `json:"expert_count"`
-	TensorCount     uint64 `json:"tensor_count"`
-	Alignment       int    `json:"alignment"`
-	IsMoE           bool   `json:"is_moe"`
-	IsMMProj        bool   `json:"is_mmproj"`
-	MTPLayers       int    `json:"mtp_layers"` // Multi Token Prediction heads, 0 without
+	// KVHeadsTotal and AttentionLayers are the sum of the per-layer KV head counts and the layers
+	// with any, when the header gives them per layer; zero when it gives one value for all.
+	KVHeadsTotal    int `json:"kv_heads_total,omitempty"`
+	AttentionLayers int `json:"attention_layers,omitempty"`
+	// FullAttentionInterval says every n-th layer attends and the others are recurrent (Qwen3-Next).
+	FullAttentionInterval int `json:"full_attention_interval,omitempty"`
+	// SlidingWindow is the window of the sliding-window layers, and SlidingLayers their count when
+	// the header has the per-layer pattern.
+	SlidingWindow int `json:"sliding_window,omitempty"`
+	SlidingLayers int `json:"sliding_layers,omitempty"`
+	// The state-space (Mamba-style) dimensions of recurrent layers, zero without any.
+	SSMConvKernel int    `json:"ssm_conv_kernel,omitempty"`
+	SSMInnerSize  int    `json:"ssm_inner_size,omitempty"`
+	SSMStateSize  int    `json:"ssm_state_size,omitempty"`
+	SSMGroupCount int    `json:"ssm_group_count,omitempty"`
+	KeyLength     int    `json:"key_length"` // per-head K dimension, 0 when absent
+	ValueLength   int    `json:"value_length"`
+	ExpertCount   int    `json:"expert_count"`
+	TensorCount   uint64 `json:"tensor_count"`
+	Alignment     int    `json:"alignment"`
+	IsMoE         bool   `json:"is_moe"`
+	IsMMProj      bool   `json:"is_mmproj"`
+	MTPLayers     int    `json:"mtp_layers"` // Multi Token Prediction heads, 0 without
 }
 
 // ftypeLabels maps llama_ftype values to their usual names.
@@ -345,6 +360,7 @@ func ParseGGUF(r io.Reader, maxBytes int64) (Metadata, error) {
 	}
 
 	ints := map[string]uint64{} // keys with an architecture prefix, resolved once it is known
+	arrays := map[string]intArray{}
 	var general string
 	for range kvCount {
 		key, ok, err := l.str(maxKeyLen)
@@ -375,12 +391,12 @@ func ParseGGUF(r io.Reader, maxBytes int64) (Metadata, error) {
 				}
 			}
 		case t == 9 && wantedKey(key):
-			v, ok, err := l.maxOfIntArray()
+			a, ok, err := l.intArray()
 			if err != nil {
 				return m, err
 			}
 			if ok {
-				ints[key] = v
+				ints[key], arrays[key] = a.max, a
 			}
 		case t == 9:
 			if err := l.skipValue(t, 0); err != nil {
@@ -419,8 +435,20 @@ func ParseGGUF(r io.Reader, maxBytes int64) (Metadata, error) {
 	m.EmbeddingLength = get("embedding_length")
 	m.HeadCount = get("attention.head_count")
 	m.HeadCountKV = get("attention.head_count_kv")
+	if a, ok := arrays[m.Architecture+".attention.head_count_kv"]; ok && a.n == m.BlockCount {
+		m.KVHeadsTotal, m.AttentionLayers = toInt(a.sum), a.nonzero
+	}
 	m.KeyLength = get("attention.key_length")
 	m.ValueLength = get("attention.value_length")
+	m.FullAttentionInterval = get("full_attention_interval")
+	m.SlidingWindow = get("attention.sliding_window")
+	if a, ok := arrays[m.Architecture+".attention.sliding_window_pattern"]; ok && a.n == m.BlockCount {
+		m.SlidingLayers = a.nonzero
+	}
+	m.SSMConvKernel = get("ssm.conv_kernel")
+	m.SSMInnerSize = get("ssm.inner_size")
+	m.SSMStateSize = get("ssm.state_size")
+	m.SSMGroupCount = get("ssm.group_count")
 	m.ExpertCount = get("expert_count")
 	m.IsMoE = m.ExpertCount > 1
 	m.MTPLayers = get(strings.TrimPrefix(mtpKeySuffix, "."))
@@ -434,6 +462,8 @@ func wantedKey(key string) bool {
 	for _, s := range [...]string{
 		".block_count", ".context_length", ".embedding_length", ".attention.head_count",
 		".attention.head_count_kv", ".attention.key_length", ".attention.value_length", ".expert_count", mtpKeySuffix,
+		".full_attention_interval", ".attention.sliding_window", ".attention.sliding_window_pattern",
+		".ssm.conv_kernel", ".ssm.inner_size", ".ssm.state_size", ".ssm.group_count",
 	} {
 		if strings.HasSuffix(key, s) {
 			return true
@@ -442,40 +472,47 @@ func wantedKey(key string) bool {
 	return false
 }
 
-// maxOfIntArray reads an array, returning its largest element if it is a short integer array
-// and skipping it otherwise.
-func (l *limitedReader) maxOfIntArray() (max uint64, ok bool, err error) {
+// intArray sums up a per-layer integer or bool array. Values that are not positive count as zero.
+type intArray struct {
+	max, sum   uint64
+	n, nonzero int
+}
+
+// intArray reads an array, summing it up if it is a short integer array and skipping it otherwise.
+func (l *limitedReader) intArray() (a intArray, ok bool, err error) {
 	et, err := l.u32()
 	if err != nil {
-		return 0, false, err
+		return a, false, err
 	}
 	n, err := l.u64()
 	if err != nil {
-		return 0, false, err
+		return a, false, err
 	}
 	sz := scalarSize(et)
 	if sz == 0 || et == 6 || et == 12 || n > maxArrayKeep {
 		if sz > 0 {
 			if n > math.MaxUint64/sz {
-				return 0, false, ErrTooLarge
+				return a, false, ErrTooLarge
 			}
-			return 0, false, l.skip(n * sz)
+			return a, false, l.skip(n * sz)
 		}
 		for ; n > 0; n-- {
 			if err := l.skipValue(et, 1); err != nil {
-				return 0, false, err
+				return a, false, err
 			}
 		}
-		return 0, false, nil
+		return a, false, nil
 	}
+	a.n = toInt(n)
 	for ; n > 0; n-- {
 		v, _, err := l.readInt(et)
 		if err != nil {
-			return 0, false, err
+			return a, false, err
 		}
-		if int64(v) > 0 && v > max { //nolint:gosec // a negative count reads as not positive
-			max = v
+		if int64(v) <= 0 || v > math.MaxInt32 { //nolint:gosec // a negative count reads as not positive
+			continue
 		}
+		a.max, a.sum, a.nonzero = max(a.max, v), a.sum+v, a.nonzero+1
 	}
-	return max, true, nil
+	return a, true, nil
 }

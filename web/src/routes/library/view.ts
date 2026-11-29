@@ -497,3 +497,6 @@ export function loadView(m: LocalModel): JobView {
 
 /** What a Hugging Face list answers: rows change with these, and only their fit with the rest. */
 export const hubKey = (query: string, filter: string | undefined) => `${query}|${filter ?? ''}`;
+
+/** What a row's fit is judged at: a lookup made at another one is out of date. */
+export const fitKey = (q: { ctx: number; kv: string }) => `${q.ctx}|${q.kv}`;
