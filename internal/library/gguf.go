@@ -64,6 +64,9 @@ type Metadata struct {
 	IsMoE         bool   `json:"is_moe"`
 	IsMMProj      bool   `json:"is_mmproj"`
 	MTPLayers     int    `json:"mtp_layers"` // Multi Token Prediction heads, 0 without
+	// DecisionType is set on a decision model, which llama-server answers at /v1/systemone:
+	// laya, openjev, lev or kev, read from <arch>.decision.type.
+	DecisionType string `json:"decision_type,omitempty"`
 }
 
 // ftypeLabels maps llama_ftype values to their usual names.
@@ -294,8 +297,9 @@ const (
 )
 
 const (
-	mtpKeySuffix    = ".nextn_predict_layers"
-	companionSuffix = "-assistant"
+	mtpKeySuffix       = ".nextn_predict_layers"
+	companionSuffix    = "-assistant"
+	decisionTypeSuffix = ".decision.type"
 )
 
 // ScanMTP reads only as far as it must, which is what makes asking about every quant of a repo
@@ -362,6 +366,7 @@ func ParseGGUF(r io.Reader, maxBytes int64) (Metadata, error) {
 	ints := map[string]uint64{} // keys with an architecture prefix, resolved once it is known
 	arrays := map[string]intArray{}
 	var general string
+	var decisionKey, decisionType string
 	for range kvCount {
 		key, ok, err := l.str(maxKeyLen)
 		if err != nil {
@@ -388,6 +393,10 @@ func ParseGGUF(r io.Reader, maxBytes int64) (Metadata, error) {
 					m.Name = s
 				case "general.type":
 					general = s
+				default:
+					if strings.HasSuffix(key, decisionTypeSuffix) {
+						decisionKey, decisionType = key, s
+					}
 				}
 			}
 		case t == 9 && wantedKey(key):
@@ -454,6 +463,9 @@ func ParseGGUF(r io.Reader, maxBytes int64) (Metadata, error) {
 	m.MTPLayers = get(strings.TrimPrefix(mtpKeySuffix, "."))
 	m.Quant = ftypeLabels[m.FileType]
 	m.IsMMProj = general == "mmproj" || m.Architecture == "clip"
+	if decisionKey == m.Architecture+decisionTypeSuffix {
+		m.DecisionType = decisionType
+	}
 	return m, nil
 }
 

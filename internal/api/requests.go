@@ -50,6 +50,10 @@ type requestJSON struct {
 }
 
 func queueMs(r store.Request) float64 {
+	if r.PromptMs == 0 && r.PredictedMs == 0 {
+		// No timings, as from a decision model or an error: the wait can't be told from the work.
+		return 0
+	}
 	if !r.Stream {
 		// A non-streamed answer has no first token to time: everything arrives at the end.
 		return max(r.TotalMs-r.PromptMs-r.PredictedMs, 0)

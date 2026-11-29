@@ -137,6 +137,9 @@ func TestGetRequest(t *testing.T) {
 	if list, ok := body["gaps"].([]any); !ok || len(list) != 0 {
 		t.Errorf("gaps: %v", body)
 	}
+	if _, body = h.sendJSON(t, http.MethodGet, "/api/v1/requests/3", ""); body["queue_ms"] != 0.0 {
+		t.Errorf("without timings the whole request is not queue: %v", body)
+	}
 	h.table(t, []route{
 		{"missing", http.MethodGet, "/api/v1/requests/999", "", http.StatusNotFound, ""},
 		{"bad id", http.MethodGet, "/api/v1/requests/x", "", http.StatusBadRequest, "id"},

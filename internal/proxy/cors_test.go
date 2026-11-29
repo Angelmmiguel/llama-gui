@@ -48,6 +48,10 @@ func TestBrowserAccess(t *testing.T) {
 		{name: "allowed origin on inference", method: "POST", path: "/v1/chat/completions", headers: cross(siteA), allowed: allowA, acao: siteA},
 		{name: "allowed origin over plain http", method: "POST", path: "/completion", headers: headers{"Origin": siteA}, allowed: allowA, acao: siteA},
 		{name: "allowed origin, audio route", method: "POST", path: "/v1/audio/speech", headers: cross(siteA), allowed: allowA, acao: siteA},
+		{name: "allowed origin on decisions", method: "POST", path: "/v1/systemone", headers: cross(siteA), allowed: allowA, acao: siteA},
+		{name: "allowed origin on OpenRouter's System One", method: "POST", path: "/api/v1/systemone", headers: cross(siteA), allowed: allowA, acao: siteA},
+		{name: "preflight for OpenRouter's decisions", method: "OPTIONS", path: "/api/alpha/decisions", headers: cross(siteA), allowed: allowA, status: 204, acao: siteA},
+		{name: "other origin on OpenRouter's decisions", method: "POST", path: "/api/alpha/decisions", headers: cross(siteB), allowed: allowA, status: 403},
 		{name: "other origin on inference", method: "POST", path: "/v1/chat/completions", headers: cross(siteB), allowed: allowA, status: 403},
 		{name: "star on inference", method: "POST", path: "/v1/chat/completions", headers: cross(siteB), allowed: star, acao: siteB},
 

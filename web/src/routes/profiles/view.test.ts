@@ -12,6 +12,8 @@ import {
 	modelChoices,
 	modelMainFile,
 	newForm,
+	withDecisionBatch,
+	decisionBatchWarning,
 	nglView,
 	parseCommandLine,
 	perSlot,
@@ -484,6 +486,29 @@ describe('speculative decoding', () => {
 		expect(mtpWarning('draft-mtp', 'other.gguf', [file(0)])).toBe('');
 		expect(mtpWarning('ngram-mod', 'a.gguf', [file(0)])).toBe('');
 		expect(mtpWarning('draft-mtp', 'a.gguf', null)).toBe('');
+	});
+
+	it('sizes the batches of a decision model to its context', () => {
+		const file = (decision_type?: string): LocalModelFile => ({
+			id: 'j',
+			name: 'j',
+			path: 'j.gguf',
+			files: ['j.gguf'],
+			metadata: { decision_type }
+		});
+		const form = { modelFile: 'j.gguf', ctx: '8192', batch: '', ubatch: '' };
+		expect(decisionBatchWarning(form, [file('laya')])).toContain('past 512 tokens');
+		expect(decisionBatchWarning({ ...form, batch: '8192' }, [file('laya')])).toContain('512');
+		expect(decisionBatchWarning({ ...form, batch: '8192', ubatch: '8192' }, [file('laya')])).toBe(
+			''
+		);
+		expect(decisionBatchWarning(form, [file()])).toBe('');
+		expect(decisionBatchWarning(form, null)).toBe('');
+
+		const sized = withDecisionBatch(newForm('j.gguf', 8192), [file('kev')]);
+		expect([sized.batch, sized.ubatch]).toEqual(['8192', '8192']);
+		const chat = withDecisionBatch(newForm('j.gguf', 8192), [file()]);
+		expect([chat.batch, chat.ubatch]).toEqual(['', '']);
 	});
 
 	it('imports the flags from a pasted command', () => {

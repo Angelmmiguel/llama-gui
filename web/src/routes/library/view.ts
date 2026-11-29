@@ -20,14 +20,14 @@ export const CTX_OPTIONS = [
 
 export const KV_OPTIONS = [{ value: 'f16' }, { value: 'q8_0' }, { value: 'q4_0' }] as const;
 
-export type ListFilter = 'all' | 'moe' | 'chat' | 'vision' | 'embedding';
+export type ListFilter = 'all' | 'moe' | 'chat' | 'vision' | 'embedding' | 'decision';
 export type FitFilter = 'gpu' | 'partial' | 'large' | 'any';
 
 const GIB = 1024 ** 3;
 
 /** The API narrows these on the hub; `moe` depends on what the row turned out to be. */
 export function serverFilter(filter: ListFilter): string | undefined {
-	return filter === 'chat' || filter === 'vision' || filter === 'embedding' ? filter : undefined;
+	return filter === 'moe' || filter === 'all' ? undefined : filter;
 }
 
 export function filterOptions(): { value: ListFilter; label: string }[] {
@@ -36,6 +36,7 @@ export function filterOptions(): { value: ListFilter; label: string }[] {
 		{ value: 'chat', label: 'Chat' },
 		{ value: 'vision', label: 'Vision' },
 		{ value: 'embedding', label: 'Embedding' },
+		{ value: 'decision', label: 'Decision' },
 		{ value: 'moe', label: 'MoE' }
 	];
 }
@@ -264,6 +265,8 @@ const TAG_NAMES: Record<string, string> = {
 	embedding: 'Embedding',
 	'feature-extraction': 'Embedding',
 	'sentence-similarity': 'Embedding',
+	decision: 'Decision',
+	'decision-model': 'Decision',
 	moe: 'MoE'
 };
 
@@ -275,7 +278,10 @@ export function displayTags(tags: readonly string[], meta?: GgufMetadata | null)
 		if (name) out.add(name);
 	}
 	if (meta?.is_moe) out.add('MoE');
+	if (meta?.decision_type) out.add('Decision');
 	if (meta?.mtp_layers) out.add('MTP');
+	// Decision repos also carry the hub's chat or embedding tags, which say wrongly how to use them.
+	if (out.has('Decision')) for (const tag of ['Chat', 'Embedding']) out.delete(tag);
 	return [...out].slice(0, 4);
 }
 

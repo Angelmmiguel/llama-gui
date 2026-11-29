@@ -137,6 +137,12 @@ describe('labels', () => {
 			displayTags(['gguf', 'license:mit', 'chat', 'conversational', 'image-text-to-text'])
 		).toEqual(['Chat', 'Vision']);
 		expect(displayTags([], { mtp_layers: 1 } as GgufMetadata)).toEqual(['MTP']);
+		expect(displayTags(['decision', 'feature-extraction', 'text-classification'])).toEqual([
+			'Decision'
+		]);
+		expect(displayTags(['feature-extraction'], { decision_type: 'laya' } as GgufMetadata)).toEqual([
+			'Decision'
+		]);
 	});
 
 	it('names GPUs compactly, and the CPU when there are none', () => {

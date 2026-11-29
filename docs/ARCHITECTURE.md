@@ -9,12 +9,14 @@ entrypoint: it serves the dashboard, a management API, and a measured reverse pr
 | Path | Handler |
 | --- | --- |
 | `/ui/*` | Embedded SPA (`web`), with `/ui` stripped before the embed handler; `/ui` redirects to `/ui/` |
+| `/api/alpha/decisions`, `/api/v1/systemone` | OpenRouter's decision paths, served by the proxy (`internal/proxy`); see [Decision models](#decision-models) |
 | `/api/v1/*` | Management API (`internal/api`) |
 | `GET /` with `Accept: text/html` | Redirect to `/ui/` |
 | everything else | Reverse proxy to the router (`internal/proxy`) |
 
 `/slots`, `/metrics`, `/models`, `/props` and `/` are upstream paths, which is why the
-dashboard has its own prefix. Upstream has no `/api` routes.
+dashboard has its own prefix. Upstream has no `/api` routes, so OpenRouter's two decision paths are
+the only `/api/` paths that are not the management API.
 
 ## Browser access
 
@@ -50,7 +52,7 @@ its `reaper` subpackage has no dependencies and is for anything that spawns a pr
 | `internal/app` | Composition root: builds every component, wires them, runs and stops them |
 | `internal/app/reaper` | PID 1 orphan reaping, and the `Start`/`Wait` every spawned process must use so it is not stolen |
 | `internal/api` | `/api/v1` JSON handlers and the SSE stream |
-| `internal/proxy` | Reverse proxy, per-request measurement, optional body capture |
+| `internal/proxy` | Reverse proxy, per-request measurement, optional body capture, OpenRouter decisions adapter |
 | `internal/telemetry` | 1 s sampler, ring buffers, publish/subscribe hub |
 | `internal/supervisor` | Runs the router process: start, stop, restart with backoff, idle unload |
 | `internal/profiles` | Profile model, validation, rendering to the router's preset INI |
@@ -110,6 +112,14 @@ Captured from a real `b12132` CPU build in `debian:13-slim`; the raw responses a
 - **Responses.** The last SSE chunk (or the JSON body) carries `timings`: `cache_n`, `prompt_n`,
   `prompt_ms`, `predicted_n`, `predicted_ms`, `predicted_per_second`. `usage` is non-stream or opt-in.
 - **Cancellation.** Closing the proxied connection stops generation (confirmed by test).
+- **Decision models.** `POST /v1/systemone` answers typed questions (`choice`, `score`, `noul`) about a `state`
+  in one forward pass, in TypeSafe's System One format; captures are `systemone*.json`. A GGUF is a decision model
+  when it has `<arch>.decision.type` (`laya`, `openjev`, `lev`, `kev`); any other model answers 501 `This model is not
+  a decision model`. The reply has `usage.input_tokens` and no `timings`. Errors are upstream's usual shape: an
+  unknown type (including `box`), missing `state` or `questions`, or 1 or more than 10 score levels are a 400; images
+  without `--mmproj` a 501. With the default `-ub 512`, an input of more tokens is a 500 (`increase the physical
+  batch size`), so these profiles need `-b` and `-ub` at the context. Eight concurrent requests to Julia-1 at `-np 2`
+  in router mode on `b12843` all succeeded (llama.cpp#31150 reports crashes on older builds).
 - **Logs.** With `--log-jsonl`, a router line is `{"type":"log","time":<µs since start>,"level":"info",
   "msg":"srv  name: text\n"}`. A forwarded child line has `level:"none"` and `msg` = `[<port>] <child
   JSON line>\n`, so it is parsed twice. `[    0]` is a short-lived memory measurement child. Other `type`
@@ -118,7 +128,7 @@ Captured from a real `b12132` CPU build in `debian:13-slim`; the raw responses a
 
 ## Metric derivations
 
-- **Queue time** = proxy TTFT − `prompt_ms`; for a non-streamed answer, total − `prompt_ms` − `predicted_ms`. **Prefill** = `prompt_ms`. **Decode** = `predicted_ms`.
+- **Queue time** = proxy TTFT − `prompt_ms`; for a non-streamed answer, total − `prompt_ms` − `predicted_ms`. Without timings, as from a decision model or an error, it is 0. **Prefill** = `prompt_ms`. **Decode** = `predicted_ms`.
 - **Throughput** = delta of `tokens_predicted_total` (or `prompt_tokens_total`) plus the delta of `n_decoded` (or `n_prompt_tokens_processed`) on running slots: the counters only move when a task ends.
 - **KV tile** = sum of slot `n_prompt_tokens` over sum of `n_ctx`.
 
@@ -130,6 +140,23 @@ Captured from a real `b12132` CPU build in `debian:13-slim`; the raw responses a
 
 The proxy decides on-demand loading per request: the router runs with `--no-models-autoload`, the proxy adds
 `autoload=true` when the profile allows it, and removes any `autoload` the client sent.
+
+## Decision models
+
+`/v1/systemone` is upstream's and passes through as an inference route. Two paths serve clients configured for
+OpenRouter, which only need a new host (`url = "http://host:8080/api/alpha/decisions"`, with the profile alias as
+the model id):
+
+- `/api/v1/systemone` is the same format, forwarded unchanged.
+- `/api/alpha/decisions` is OpenRouter's Decisions API, an alpha. `state` and `questions` have the same shape
+  as System One, so the translation only touches the envelope, in `proxy/decisions.go`: `provider`, `session_id`,
+  `trace` and `user` are dropped, non-empty `assets` are a 400 (no System One equivalent keeps their references),
+  and everything else passes through. A 200 gains `id` (`gen-dec-<unix>-<random>`), `provider: "llama.cpp"` and
+  `usage.cost: 0`. Upstream's 501 becomes a 400, which OpenRouter gives for an unsupported request; other errors
+  pass unchanged, as their shape already matches.
+
+All three are recorded under the path the client used, and count as inference for the idle timer and browser access.
+The Library reads `decision_type` from the header and tags these models; the profile form sizes their batches.
 
 ## Storage
 
@@ -183,7 +210,7 @@ meaning: 404, 401 when a token may be needed, 429 with `Retry-After` when known,
 | `POST /profiles/estimate` | Memory for unsaved values: `source` (`measured`, `scaled` from a measurement, `estimate`), `rough`, `layers`, `router_up`, `gpu` (null on CPU) and `ram` as `{capacity, other, weights, kv, compute}`, `verdict` (`fits`, `tight`, `over`), `verdict_on`, `free_bytes`. 404 when the file is not in the models directory |
 | `GET /models` · `POST /models/{id}/load` · `POST /models/{id}/unload` | `{models}`, empty while the router is down; 202 |
 | `GET /library/local?ctx=&kv=&parallel=` · `DELETE /library/local?path=` | `{models, hardware}`: the scan with `profile`, `router_id`, `status` and `fit`, measured once loaded. `ctx` is the total, `-c`. Delete answers 409 while the model is loaded |
-| `GET /library/search?q=&filter=&cursor=&ctx=&kv=` | `{source, results, next_cursor, hardware}`. Source is `catalog` with no `q`, `repo` for a `user/repo` query, and `search` otherwise, which has no variants and pages with `cursor`. `filter` is chat, vision, embedding, code or moe |
+| `GET /library/search?q=&filter=&cursor=&ctx=&kv=` | `{source, results, next_cursor, hardware}`. Source is `catalog` with no `q`, `repo` for a `user/repo` query, and `search` otherwise, which has no variants and pages with `cursor`. `filter` is chat, vision, embedding, code, moe or decision |
 | `GET /library/repo?repo=&ctx=&kv=` | `{repo, hardware}`: `variants` with `fit`, `download_files` (the mmproj included) and `companion` on files that go next to the model, listed last, `best`, `metadata` read with range requests and cached, or `metadata_error` with estimated fits |
 | `GET /library/repo/mtp?repo=` | `{variants}`: for each variant `heads`, `companion`, `none` or `unknown`, from the start of its file header. Names can't be trusted, and asked only for a row someone opened, as this reads every variant |
 | `GET /library/suggestions?ctx=&kv=` | `{suggestions, hardware}` from the starter catalog |

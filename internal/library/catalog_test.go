@@ -11,7 +11,7 @@ func TestCatalogValid(t *testing.T) {
 		t.Fatalf("%d entries", len(entries))
 	}
 	seen := map[string]bool{}
-	valid := []string{"chat", "vision", "embedding", "code", "moe"}
+	valid := []string{"chat", "vision", "embedding", "code", "moe", "decision"}
 	for _, e := range entries {
 		if !ValidRepo(e.Repo) || seen[e.Repo] || e.Name == "" || e.Description == "" || len(e.Tags) == 0 {
 			t.Errorf("bad entry %+v", e)
@@ -44,6 +44,7 @@ func TestSuggest(t *testing.T) {
 		cand("moe", true, map[string]int64{"Q4_K_M": 15, "Q8_0": 30}, "chat", "moe"),
 		cand("moe-huge", true, map[string]int64{"MXFP4": 60}, "chat", "moe"),
 		cand("embed", false, map[string]int64{"F16": 1}, "embedding"),
+		cand("decide", false, map[string]int64{"Q8_0": 1}, "decision"),
 	}
 	hw := Hardware{VRAMBytes: 24 * gb, RAMBytes: 48 * gb, HeadroomBytes: gb}
 	got := Suggest(cands, hw, 8192, "f16")

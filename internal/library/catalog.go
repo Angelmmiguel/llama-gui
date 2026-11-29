@@ -23,7 +23,7 @@ type CatalogEntry struct {
 	Repo        string   `json:"repo"`
 	Name        string   `json:"name"`
 	Description string   `json:"description"`
-	Tags        []string `json:"tags"` // chat, vision, embedding, code, moe
+	Tags        []string `json:"tags"` // chat, vision, embedding, code, moe, decision
 }
 
 // Catalog returns the embedded starter catalog.
@@ -114,12 +114,12 @@ const roomyCtx = 4
 
 // Suggest returns up to three cards: the largest dense model that fits on the GPU, the most capable
 // MoE (or the smallest model, when there is none) that fits with room to grow, and the largest model
-// that fits only with offload. A category with no qualifying model is omitted. Embedding models are
-// never suggested. cacheType applies to both K and V.
+// that fits only with offload. A category with no qualifying model is omitted. Embedding and
+// decision models are never suggested. cacheType applies to both K and V.
 func Suggest(cands []Candidate, hw Hardware, ctx int, cacheType string) []Suggestion {
 	var fits, offload []option
 	for _, c := range cands {
-		if slices.Contains(c.Tags, "embedding") || c.Meta.IsMMProj {
+		if slices.Contains(c.Tags, "embedding") || slices.Contains(c.Tags, "decision") || c.Meta.DecisionType != "" || c.Meta.IsMMProj {
 			continue
 		}
 		for _, v := range c.Variants {

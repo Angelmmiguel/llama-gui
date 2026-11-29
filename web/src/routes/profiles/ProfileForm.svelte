@@ -17,6 +17,7 @@
 	import FlagGate from './FlagGate.svelte';
 	import {
 		CTX_CHOICES,
+		decisionBatchWarning,
 		formatCtx,
 		kvNote,
 		mmprojOf,
@@ -73,6 +74,7 @@
 		}));
 
 	const specWarning = $derived(mtpWarning(form.specType, form.modelFile, local));
+	const batchWarning = $derived(decisionBatchWarning(form, local));
 	const draftFile = $derived(needsDraftModel(form.specType));
 	const speculating = $derived(form.specType !== '');
 
@@ -396,6 +398,7 @@
 				</FlagGate>
 			{/each}
 		</div>
+		{#if batchWarning}<span class="note warn">{batchWarning}</span>{/if}
 		<div class="extra">
 			<TextField
 				label="Extra arguments"

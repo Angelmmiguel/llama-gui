@@ -256,6 +256,39 @@ func TestParseGGUFReadsMTPLayers(t *testing.T) {
 	}
 }
 
+func TestParseGGUFReadsDecisionType(t *testing.T) {
+	for name, tc := range map[string]struct {
+		keys func(b *ggufBuilder)
+		want string
+	}{
+		// The keys Julia-1-Q8_0.gguf carries, from ggml-org/Julia-1-GGUF.
+		"julia-1": {func(b *ggufBuilder) {
+			b.kvStr("general.architecture", "modern-bert")
+			b.kvStr("modern-bert.decision.type", "laya")
+			b.kvU32("modern-bert.decision.block_count", 2)
+		}, "laya"},
+		"before the architecture": {func(b *ggufBuilder) {
+			b.kvStr("qwen35.decision.type", "kev")
+			b.kvStr("general.architecture", "qwen35")
+		}, "kev"},
+		"another architecture's key": {func(b *ggufBuilder) {
+			b.kvStr("general.architecture", "qwen35")
+			b.kvStr("llama.decision.type", "kev")
+		}, ""},
+		"a chat model": {func(b *ggufBuilder) { b.kvStr("general.architecture", "qwen35") }, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := &ggufBuilder{}
+			tc.keys(b)
+			data := b.bytes(3, 1)
+			m, err := ParseGGUF(bytes.NewReader(data), int64(len(data)))
+			if err != nil || m.DecisionType != tc.want {
+				t.Errorf("%+v %v, want %q", m, err, tc.want)
+			}
+		})
+	}
+}
+
 func FuzzScanMTP(f *testing.F) {
 	f.Add(sampleGGUF(3))
 	f.Add([]byte("GGUF"))

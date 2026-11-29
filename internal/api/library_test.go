@@ -368,6 +368,10 @@ func TestLibrarySearch(t *testing.T) {
 	if rows = asList(t, body, "results"); len(rows) != 1 || rows[0]["repo"] != "u/embed" {
 		t.Errorf("filtered %v", rows)
 	}
+	_, _ = h.sendJSON(t, http.MethodGet, "/api/v1/library/search?q=kev&filter=decision", "")
+	if h.hub.calls[len(h.hub.calls)-1] != "search kev decision-model" {
+		t.Errorf("decision filter: %v", h.hub.calls)
+	}
 
 	h.table(t, []route{
 		{"bad filter", http.MethodGet, "/api/v1/library/search?filter=nope", "", http.StatusBadRequest, "filter"},
