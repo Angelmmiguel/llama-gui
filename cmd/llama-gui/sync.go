@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Angelmmiguel/llama-gui/internal/library"
 	"github.com/Angelmmiguel/llama-gui/internal/profiles"
@@ -48,8 +49,10 @@ func profilesCommand(args []string, getenv func(string) string, stdout, stderr i
 	}
 	sub, args := args[0], args[1:]
 	var prefix string
+	var wait time.Duration
 	c, rest, code := clientCommand("profiles "+sub, args, getenv, stderr, func(fs *flag.FlagSet) {
 		fs.StringVar(&prefix, "prefix", "", "id prefix of the profiles the manifest owns")
+		fs.DurationVar(&wait, "wait", 0, "how long to wait for the router to run first")
 	})
 	if code != 0 {
 		return code
@@ -66,7 +69,9 @@ func profilesCommand(args []string, getenv func(string) string, stdout, stderr i
 		if err != nil {
 			return finish(stderr, err)
 		}
-		return finish(stderr, c.syncProfiles(context.Background(), entries, prefix, stdout))
+		ctx := context.Background()
+		c.waitForRouter(ctx, wait)
+		return finish(stderr, c.syncProfiles(ctx, entries, prefix, stdout))
 	}
 	return usageError(stderr, "unknown profiles subcommand %q", sub)
 }
@@ -104,69 +109,46 @@ func readManifest(path, prefix string) ([]manifestEntry, error) {
 	return entries, nil
 }
 
+// waitForRouter waits until the router runs, for no longer than limit. The service
+// answers before its router is up, when a model cannot be loaded or unloaded yet. A
+// router that stays down is no reason to fail: profiles are stored without it, and
+// it loads the load_at_start ones itself when it starts.
+func (c *apiClient) waitForRouter(ctx context.Context, limit time.Duration) {
+	deadline := time.Now().Add(limit)
+	for {
+		var st struct {
+			State string `json:"state"`
+		}
+		if err := c.do(ctx, http.MethodGet, "/status", nil, &st); err == nil && st.State == "running" {
+			return
+		}
+		if !time.Now().Add(jobPoll).Before(deadline) {
+			return
+		}
+		time.Sleep(jobPoll)
+	}
+}
+
 // syncProfiles makes the service's profiles whose ids start with prefix those of
 // the manifest: it downloads missing models, creates or replaces what differs,
 // reloads a changed profile that is loaded, loads a load_at_start profile that is
 // not, and deletes the rest. Every other profile is left alone, and a second run
 // with the same manifest changes nothing.
+//
+// A profile that fails does not stop the others, but it does stop the deletions:
+// nothing is removed on the word of a run that did not get all the way.
 func (c *apiClient) syncProfiles(ctx context.Context, entries []manifestEntry, prefix string, w io.Writer) error {
 	declared := map[string]bool{}
+	var errs []error
 	for _, e := range entries {
-		p := e.Profile
-		declared[p.ID] = true
-
-		path := "/profiles/" + url.PathEscape(p.ID)
-		var current profiles.Profile
-		err := c.do(ctx, http.MethodGet, path, nil, &current)
-		exists := err == nil
-		if err != nil && !isStatus(err, http.StatusNotFound) {
-			return fmt.Errorf("%s: %w", p.ID, err)
+		declared[e.Profile.ID] = true
+		if err := c.syncProfile(ctx, e, w); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", e.Profile.ID, err))
 		}
-		if e.Model != "" {
-			var keep *profiles.Profile
-			if exists {
-				keep = &current
-			}
-			if err := c.resolveModel(ctx, e.Model, &p, keep, w); err != nil {
-				return fmt.Errorf("%s: %w", p.ID, err)
-			}
-		}
-		local, err := c.localModels(ctx)
-		if err != nil {
-			return err
-		}
-
-		// The router honours load-on-startup only when it starts, before this runs:
-		// a profile created or changed since, or whose model was still downloading,
-		// would stay unloaded until llama-gui restarts.
-		load := p.LoadAtStart && localFor(local, p.ModelFile).Status == "unloaded"
-		switch {
-		case !exists:
-			if err := c.do(ctx, http.MethodPost, "/profiles", p, nil); err != nil {
-				return fmt.Errorf("%s: %w", p.ID, err)
-			}
-			_, _ = fmt.Fprintf(w, "%s: created\n", p.ID)
-		case sameProfile(current, p):
-			_, _ = fmt.Fprintf(w, "%s: up to date\n", p.ID)
-		default:
-			if err := c.do(ctx, http.MethodPut, path, p, nil); err != nil {
-				return fmt.Errorf("%s: %w", p.ID, err)
-			}
-			_, _ = fmt.Fprintf(w, "%s: updated\n", p.ID)
-			// The router rereads the preset, but a loaded model keeps the arguments it
-			// started with. The file can be the same while the alias is not.
-			reloaded, err := c.reload(ctx, localFor(local, current.ModelFile), current.Alias, p.Alias, w)
-			if err != nil {
-				return fmt.Errorf("%s: %w", p.ID, err)
-			}
-			load = load && !reloaded
-		}
-		if load {
-			if err := c.do(ctx, http.MethodPost, "/models/"+url.PathEscape(p.Alias)+"/load", nil, nil); err != nil {
-				return fmt.Errorf("%s: %w", p.ID, err)
-			}
-			_, _ = fmt.Fprintf(w, "%s: loaded\n", p.Alias)
-		}
+	}
+	if len(errs) > 0 {
+		_, _ = fmt.Fprintf(w, "%d of %d profiles failed, so none is deleted\n", len(errs), len(entries))
+		return errors.Join(errs...)
 	}
 
 	var list struct {
@@ -180,9 +162,68 @@ func (c *apiClient) syncProfiles(ctx context.Context, entries []manifestEntry, p
 			continue
 		}
 		if err := c.do(ctx, http.MethodDelete, "/profiles/"+url.PathEscape(p.ID), nil, nil); err != nil {
-			return fmt.Errorf("%s: %w", p.ID, err)
+			errs = append(errs, fmt.Errorf("%s: %w", p.ID, err))
+			continue
 		}
 		_, _ = fmt.Fprintf(w, "%s: deleted\n", p.ID)
+	}
+	return errors.Join(errs...)
+}
+
+// syncProfile brings one profile of the manifest to the service.
+func (c *apiClient) syncProfile(ctx context.Context, e manifestEntry, w io.Writer) error {
+	p := e.Profile
+	path := "/profiles/" + url.PathEscape(p.ID)
+	var current profiles.Profile
+	err := c.do(ctx, http.MethodGet, path, nil, &current)
+	exists := err == nil
+	if err != nil && !isStatus(err, http.StatusNotFound) {
+		return err
+	}
+	if e.Model != "" {
+		var keep *profiles.Profile
+		if exists {
+			keep = &current
+		}
+		if err := c.resolveModel(ctx, e.Model, &p, keep, w); err != nil {
+			return err
+		}
+	}
+	local, err := c.localModels(ctx)
+	if err != nil {
+		return err
+	}
+
+	// The router honours load-on-startup only when it starts, before this runs:
+	// a profile created or changed since, or whose model was still downloading,
+	// would stay unloaded until llama-gui restarts.
+	load := p.LoadAtStart && localFor(local, p.ModelFile).Status == "unloaded"
+	switch {
+	case !exists:
+		if err := c.do(ctx, http.MethodPost, "/profiles", p, nil); err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(w, "%s: created\n", p.ID)
+	case sameProfile(current, p):
+		_, _ = fmt.Fprintf(w, "%s: up to date\n", p.ID)
+	default:
+		if err := c.do(ctx, http.MethodPut, path, p, nil); err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(w, "%s: updated\n", p.ID)
+		// The router rereads the preset, but a loaded model keeps the arguments it
+		// started with. The file can be the same while the alias is not.
+		reloaded, err := c.reload(ctx, localFor(local, current.ModelFile), current.Alias, p.Alias, w)
+		if err != nil {
+			return err
+		}
+		load = load && !reloaded
+	}
+	if load {
+		if err := c.do(ctx, http.MethodPost, "/models/"+url.PathEscape(p.Alias)+"/load", nil, nil); err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(w, "%s: loaded\n", p.Alias)
 	}
 	return nil
 }

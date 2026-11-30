@@ -87,12 +87,14 @@ usage:
   llama-gui models rm <path>     delete a model, by its path in the list
   llama-gui models load <id>
   llama-gui models unload <id>
-  llama-gui profiles sync --prefix P <manifest.json>
+  llama-gui profiles sync --prefix P [--wait 60s] <manifest.json>
                                  make the profiles whose ids start with P those of the
                                  manifest, a JSON list of {"model": "hf.co/user/repo:QUANT",
                                  "profile": {...}}, or of profiles with a model_file: download
                                  missing models, create, update and reload what changed,
-                                 delete the rest; a rerun changes nothing
+                                 delete the rest; a rerun changes nothing. One that fails
+                                 does not stop the others, only the deletions. --wait gives
+                                 the router that long to be running first
   llama-gui version              print the version
 
 status, logs, llama, models and profiles talk to the local service; pass --addr or set

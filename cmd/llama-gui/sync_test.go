@@ -26,6 +26,8 @@ type profileAPI struct {
 	local    map[string]*localModel   // by path
 	repos    map[string][]repoVariant // what Hugging Face has, by repo
 	offline  bool                     // Hugging Face cannot be reached
+	starting int                      // answers of /status before the router runs
+	failLoad string                   // an alias the router cannot load
 	writes   []string
 	srv      *httptest.Server
 }
@@ -165,7 +167,20 @@ func newProfileAPI(t *testing.T) *profileAPI {
 	mux.HandleFunc("GET /api/v1/library/downloads", func(w http.ResponseWriter, _ *http.Request) {
 		write(w, map[string]any{"jobs": []map[string]string{{"id": "dl-1", "state": "done"}}})
 	})
+	mux.HandleFunc("GET /api/v1/status", func(w http.ResponseWriter, _ *http.Request) {
+		state := "running"
+		if f.starting > 0 {
+			f.starting--
+			state = "starting"
+		}
+		write(w, map[string]string{"state": state})
+	})
 	mux.HandleFunc("POST /api/v1/models/{id}/{action}", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("id") == f.failLoad {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"the router is not running"}`))
+			return
+		}
 		f.writes = append(f.writes, r.PathValue("action")+" "+r.PathValue("id"))
 		write(w, map[string]string{"id": r.PathValue("id")})
 	})
@@ -193,8 +208,8 @@ func (f *profileAPI) setStatus(path, status string) {
 	f.local[path].Status = status
 }
 
-// sync runs profiles sync over a manifest and returns what it changed.
-func (f *profileAPI) sync(t *testing.T, manifest string) (int, string, []string) {
+// sync runs profiles sync over a manifest, with any flags, and returns what it changed.
+func (f *profileAPI) sync(t *testing.T, manifest string, flags ...string) (int, string, []string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "manifest.json")
 	if err := os.WriteFile(path, []byte(manifest), 0o600); err != nil {
@@ -204,7 +219,8 @@ func (f *profileAPI) sync(t *testing.T, manifest string) (int, string, []string)
 	f.writes = nil
 	f.mu.Unlock()
 	var out, errOut bytes.Buffer
-	code := run([]string{"profiles", "sync", "--prefix", "nixos-", path, "--addr", strings.TrimPrefix(f.srv.URL, "http://")}, noEnv, &out, &errOut)
+	args := append([]string{"profiles", "sync", "--prefix", "nixos-", path, "--addr", strings.TrimPrefix(f.srv.URL, "http://")}, flags...)
+	code := run(args, noEnv, &out, &errOut)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	writes := slices.Clone(f.writes)
@@ -379,6 +395,63 @@ func TestProfilesSyncLoadsAtStart(t *testing.T) {
 	code, out, writes = f.sync(t, strings.Replace(manifest, `, "load_at_start": true`, "", 1))
 	if code != 0 || !slices.Equal(writes, []string{"update nixos-small"}) {
 		t.Fatalf("no load_at_start: %d %q %q", code, out, writes)
+	}
+}
+
+// One profile that fails, here for a quantisation its repository lacks and for a
+// model the router cannot load, leaves the others synced and nothing deleted.
+func TestProfilesSyncCarriesOnPastAFailure(t *testing.T) {
+	fastPolls(t)
+	f := newProfileAPI(t)
+	f.local["a.gguf"] = &localModel{Path: "a.gguf", Files: []string{"a.gguf"}, Status: "unloaded"}
+	f.profiles["nixos-old"] = profiles.Profile{ID: "nixos-old", Name: "old", Alias: "old", ModelFile: "old.gguf", CtxSize: 1}
+	f.failLoad = "a"
+	const good = `{"model": "u/small:Q4_K_M", "profile": {"id": "nixos-small", "name": "small", "alias": "small", "ctx_size": 1}}`
+	bad := `[{"model": "u/small:IQ1_S", "profile": {"id": "nixos-bad", "name": "bad", "alias": "bad", "ctx_size": 1}},
+		{"profile": {"id": "nixos-a", "name": "a", "alias": "a", "model_file": "a.gguf", "ctx_size": 1, "load_at_start": true}},
+		` + good + `]`
+
+	code, out, writes := f.sync(t, bad)
+	want := []string{"create nixos-a", "create nixos-small", "pull u/small small-Q4_K_M.gguf"}
+	if code != 1 || !slices.Equal(writes, want) {
+		t.Fatalf("%d %q %q", code, out, writes)
+	}
+	for _, text := range []string{"nixos-bad: u/small has no IQ1_S", "nixos-a: the router is not running", "2 of 3 profiles failed, so none is deleted"} {
+		if !strings.Contains(out, text) {
+			t.Errorf("missing %q in %q", text, out)
+		}
+	}
+
+	// Once every profile goes through, what is no longer declared goes.
+	code, out, writes = f.sync(t, "["+good+"]")
+	if code != 0 || !slices.Equal(writes, []string{"delete nixos-a", "delete nixos-old"}) {
+		t.Fatalf("%d %q %q", code, out, writes)
+	}
+}
+
+func TestProfilesSyncWaitsForTheRouter(t *testing.T) {
+	fastPolls(t)
+	f := newProfileAPI(t)
+	f.local["a.gguf"] = &localModel{Path: "a.gguf", Files: []string{"a.gguf"}, Status: "unloaded"}
+	const manifest = `[{"profile": {"id": "nixos-a", "name": "a", "alias": "a", "model_file": "a.gguf", "ctx_size": 1}}]`
+
+	f.starting = 3
+	if code, out, writes := f.sync(t, manifest, "--wait", "1m"); code != 0 || !slices.Equal(writes, []string{"create nixos-a"}) {
+		t.Fatalf("%d %q %q", code, out, writes)
+	}
+	if f.starting != 0 {
+		t.Errorf("synced with the router still starting: %d answers left", f.starting)
+	}
+
+	// A router that never runs is not waited for beyond the limit, nor at all without one.
+	for _, flags := range [][]string{{"--wait", "5ms"}, nil} {
+		f.starting = 1 << 30
+		if code, out, _ := f.sync(t, manifest, flags...); code != 0 || !strings.Contains(out, "up to date") {
+			t.Errorf("%v: %d %q", flags, code, out)
+		}
+	}
+	if code, _, _ := f.sync(t, manifest, "--wait", "soon"); code != 2 {
+		t.Errorf("a bad duration: exit %d", code)
 	}
 }
 
