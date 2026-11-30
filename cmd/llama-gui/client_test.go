@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -385,6 +386,43 @@ func TestDoctorFailsOnAnUnusableDirectory(t *testing.T) {
 	}
 	if !strings.Contains(out, "WARN  active build none yet") {
 		t.Errorf("no database yet:\n%s", out)
+	}
+}
+
+// With LLAMA_GUI_LLAMA_DIR the build to check is that one, whatever the database says, and
+// the builds directory is not doctor's to create.
+func TestDoctorChecksTheExternalBuild(t *testing.T) {
+	dirs, args := doctorEnv(t)
+	setActive(t, dirs.data, "b1-cuda")
+	ext := t.TempDir()
+	args = append(args, "--llama-dir", ext)
+
+	code, out, _ := cli(t, args...)
+	if code != 1 || !strings.Contains(out, "FAIL  active build the external build in "+ext+" does not run") {
+		t.Errorf("no llama-server: exit %d:\n%s", code, out)
+	}
+
+	script := "#!/bin/sh\nif [ \"$1\" = --list-devices ]; then printf 'Available devices:\\n  CUDA0: NVIDIA GeForce RTX 3060\\n'; else echo 'version: 1 (build 2, commit 3)'; fi\n"
+	if err := os.WriteFile(filepath.Join(ext, "llama-server"), []byte(script), 0o700); err != nil { //nolint:gosec
+		t.Fatal(err)
+	}
+	code, out, _ = cli(t, args...)
+	if code != 0 {
+		t.Errorf("exit %d:\n%s", code, out)
+	}
+	for _, want := range []string{
+		"PASS  active build the external build in " + ext + " runs: version: 1 (build 2, commit 3)",
+		"PASS  gpu devices  CUDA0: NVIDIA GeForce RTX 3060",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "builds") || strings.Contains(out, "b1-cuda") {
+		t.Errorf("the builds directory or the database's build was checked:\n%s", out)
+	}
+	if _, err := os.Stat(dirs.builds); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the builds directory was touched: %v", err)
 	}
 }
 
