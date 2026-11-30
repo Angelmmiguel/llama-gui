@@ -674,6 +674,17 @@ test('Builds shows it is reading releases, and takes a tag under other', async (
 	await expect(page.getByLabel('Release')).toBeVisible();
 });
 
+/** Makes the service say its build comes from LLAMA_GUI_LLAMA_DIR. */
+async function externalStatus(page: Page, change: (body: Record<string, unknown>) => void) {
+	await page.route('**/api/v1/status', async (route) => {
+		const res = await route.fetch();
+		const body = await res.json();
+		body.external_build = true;
+		change(body);
+		await route.fulfill({ response: res, json: body });
+	});
+}
+
 test('Builds shows an external build and asks GitHub for nothing', async ({ page }) => {
 	const path = '/nix/store/abc-llama-cpp-7000/bin';
 	let asked = 0;
@@ -681,6 +692,7 @@ test('Builds shows an external build and asks GitHub for nothing', async ({ page
 		asked++;
 		return route.abort();
 	});
+	await externalStatus(page, () => {});
 	await page.route('**/api/v1/builds', async (route) => {
 		const res = await route.fetch();
 		const body = await res.json();
@@ -694,6 +706,32 @@ test('Builds shows an external build and asks GitHub for nothing', async ({ page
 	await expect(page.locator('main').getByText('b7000')).toBeVisible();
 	await expect(page.getByRole('heading', { name: 'INSTALLED BUILDS' })).toHaveCount(0);
 	await expect(page.getByRole('button', { name: /check/i })).toHaveCount(0);
+	expect(asked).toBe(0);
+});
+
+test('Builds offers no install while an external build cannot be probed', async ({ page }) => {
+	let asked = 0;
+	await page.route('**/api/v1/builds/available*', (route) => {
+		asked++;
+		return route.abort();
+	});
+	await page.route('**/api/v1/builds', (route) =>
+		route.fulfill({ json: { builds: [], active: '' } })
+	);
+	await externalStatus(page, (body) => {
+		delete body.active_build;
+		body.state = 'stopped';
+		body.install_issue = {
+			error: 'external build: stat /nix/store/abc/bin/llama-server: no such file or directory',
+			rate_limited: false,
+			retry_at: '2026-11-06T09:49:53Z'
+		};
+	});
+
+	await page.goto(`${server.url}/ui/builds`);
+	await expect(page.getByRole('heading', { name: 'EXTERNAL BUILD' })).toBeVisible();
+	await expect(page.getByRole('alert')).toContainText('no such file or directory');
+	await expect(page.getByRole('button', { name: /install|check/i })).toHaveCount(0);
 	expect(asked).toBe(0);
 });
 

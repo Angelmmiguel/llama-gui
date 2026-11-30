@@ -35,6 +35,21 @@ func TestStatusWithoutABuild(t *testing.T) {
 	}
 }
 
+// The build is external before its probe has succeeded too, which is when the web app has
+// no build to tell it from.
+func TestStatusSaysTheBuildIsExternal(t *testing.T) {
+	h := newHarness(t)
+	_, body := h.sendJSON(t, http.MethodGet, "/api/v1/status", "")
+	if body["external_build"] != false {
+		t.Errorf("external_build = %v", body["external_build"])
+	}
+	h.builds.external = true
+	_, body = h.sendJSON(t, http.MethodGet, "/api/v1/status", "")
+	if body["external_build"] != true || body["active_build"] != nil {
+		t.Errorf("body %v", body)
+	}
+}
+
 func TestHardwareListsAreNeverNull(t *testing.T) {
 	h := newHarness(t)
 	_, body := h.sendJSON(t, http.MethodGet, "/api/v1/hardware", "")

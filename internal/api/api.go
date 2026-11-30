@@ -48,6 +48,9 @@ type Server interface {
 type Builds interface {
 	List() ([]builds.Manifest, error)
 	Active(ctx context.Context) (string, error)
+	// External reports whether the one build is made elsewhere: nothing can be installed,
+	// switched to or removed.
+	External() bool
 	Get(id string) (builds.Manifest, error)
 	Jobs() []builds.Job
 	Install(ctx context.Context, version, backend string) (builds.Job, error)

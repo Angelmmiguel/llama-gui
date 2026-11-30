@@ -132,8 +132,9 @@ The proxy decides on-demand loading per request: the router runs with `--no-mode
   `manifest.json`, written last so a partial install
   never looks installed. The active build's id is in `kv`, and losing `/builds` only means re-downloading.
 - `LLAMA_GUI_LLAMA_DIR`: an external build, such as a Nix package's `bin`. It is the only build, with id
-  `external` and `path` set in its manifest, which is probed on first start and kept in memory, never
-  written. `/builds` is left alone, installs, switches and removals are a 409 (`builds.ErrExternal`), and the
+  `external` and `path` set in its manifest, which is probed on first start, with no lock held, and kept in
+  memory, never written. Until the probe succeeds there is no build, and `/status` says `external_build`
+  all the same, which is what the Builds page goes by. `/builds` is left alone, installs, switches and removals are a 409 (`builds.ErrExternal`), and the
   update policy is `off`. The tag is `b` plus the probed build number, and the backend is the first device
   of `--list-devices` that is not the CPU or BLAS.
 - `/models`: GGUF files in the router's layout (a file, or a directory for multimodal and shards).
@@ -167,7 +168,7 @@ meaning: 404, 401 when a token may be needed, 429 with `Retry-After` when known,
 
 | Route | Purpose |
 | --- | --- |
-| `GET /status` | `install_issue` while a first install waits to retry; `state`, `version`, `uptime_seconds`, `capture`, `log_verbosity`, `router_since`, `pid`, `restart_count`, `last_error`, `active_build` `{id, tag, backend}` or null, `models_loaded`, `update_available`, `update` `{available, latest, stable, nightly, checked_at, error}` |
+| `GET /status` | `install_issue` while a first install waits to retry; `state`, `version`, `uptime_seconds`, `capture`, `log_verbosity`, `router_since`, `pid`, `restart_count`, `last_error`, `active_build` `{id, tag, backend}` or null, `external_build` (set with `LLAMA_GUI_LLAMA_DIR`, probed or not), `models_loaded`, `update_available`, `update` `{available, latest, stable, nightly, checked_at, error}` |
 | `GET /hardware` | Detected GPUs, CPU, RAM, disks |
 | `GET /builds` | `{builds, active}`; each is a manifest plus `active`, `supported` and `size_bytes` on disk |
 | `GET /builds/available?channel=&limit=&version=` | `{releases}`, newest first. `options` is only on each channel's newest and on an exact `version`, as it costs a download per stable release |
