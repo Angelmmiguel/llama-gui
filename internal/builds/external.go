@@ -25,12 +25,12 @@ var ErrExternal = errors.New("the llama.cpp build is provided externally")
 // External reports whether the build comes from Options.External.
 func (m *Manager) External() bool { return m.external != "" }
 
-// probeExternal probes the build in Options.External once it has succeeded, so a build that
-// failed, perhaps because a GPU driver was not loaded yet, is tried again on the next call.
+// probeExternal probes the build in Options.External until it has succeeded once, so a build
+// that failed, perhaps because a GPU driver was not loaded yet, is tried again on the next call.
+// The probe runs llama-server, which can take seconds, so it holds no lock: of two at once the
+// first to end is kept.
 func (m *Manager) probeExternal(ctx context.Context) error {
-	m.extMu.Lock()
-	defer m.extMu.Unlock()
-	if m.extMan != nil {
+	if _, err := m.externalManifest(); err == nil {
 		return nil
 	}
 	info, err := os.Stat(filepath.Join(m.external, serverBinary))
@@ -48,7 +48,7 @@ func (m *Manager) probeExternal(ctx context.Context) error {
 	if _, err := strconv.Atoi(p.Build); err == nil {
 		tag = "b" + p.Build
 	}
-	m.extMan = &Manifest{
+	man := &Manifest{
 		ID:          ExternalID,
 		Tag:         tag,
 		ReleaseTag:  tag,
@@ -58,9 +58,13 @@ func (m *Manager) probeExternal(ctx context.Context) error {
 		InstalledAt: info.ModTime(),
 		Probe:       p,
 		Path:        m.external,
-		SizeBytes:   info.Size(),
 	}
-	m.log.Info("using the external build", "dir", m.external, "tag", tag, "backend", m.extMan.Backend)
+	m.extMu.Lock()
+	defer m.extMu.Unlock()
+	if m.extMan == nil {
+		m.extMan = man
+		m.log.Info("using the external build", "dir", m.external, "tag", tag, "backend", man.Backend)
+	}
 	return nil
 }
 

@@ -5,7 +5,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/Angelmmiguel/llama-gui/internal/hardware"
 )
@@ -60,7 +62,7 @@ func TestExternalBuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if man.Tag != "b12132" || man.Backend != BackendVulkan || man.Path != ext || !man.Probe.Router {
+	if man.Tag != "b12132" || man.Backend != BackendVulkan || man.Path != ext || !man.Probe.Router || man.SizeBytes != 0 {
 		t.Errorf("manifest = %+v", man)
 	}
 	if list, _ := m.List(); len(list) != 1 || list[0].ID != ExternalID {
@@ -109,6 +111,51 @@ func TestExternalBuildProbeRetries(t *testing.T) {
 	}
 	writeServer(t, ext, routerScript)
 	if err := m.EnsureFirstInstall(ctx, "stable", AutoBackend); err != nil {
+		t.Fatal(err)
+	}
+	if id, _ := m.Active(ctx); id != ExternalID {
+		t.Errorf("Active = %q", id)
+	}
+}
+
+// A probe runs llama-server, which can be slow to answer on a GPU. Meanwhile the build is
+// simply not there yet: nothing that reads it waits.
+func TestExternalBuildProbeDoesNotBlockReads(t *testing.T) {
+	ctx := context.Background()
+	fifo := filepath.Join(t.TempDir(), "gate")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, _, _ := newExternal(t, "#!/bin/sh\n[ \"$1\" = --version ] && cat "+fifo+"\n"+routerScript)
+
+	probed := make(chan error, 1)
+	go func() { probed <- m.EnsureFirstInstall(ctx, "stable", AutoBackend) }()
+	// Opening the write end returns once the script reads it: the probe is under way.
+	gate, err := os.OpenFile(fifo, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := make(chan string, 1)
+	go func() {
+		id, _ := m.Active(ctx)
+		list, _ := m.List()
+		if _, err := m.Get(ExternalID); id != "" || len(list) != 0 || !errors.Is(err, ErrNotFound) {
+			read <- "the build is there before its probe ends"
+		}
+		read <- ""
+	}()
+	select {
+	case problem := <-read:
+		if problem != "" {
+			t.Error(problem)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("reading the builds waits for the probe")
+	}
+	if err := gate.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-probed; err != nil {
 		t.Fatal(err)
 	}
 	if id, _ := m.Active(ctx); id != ExternalID {

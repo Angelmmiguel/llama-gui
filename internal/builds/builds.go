@@ -174,7 +174,8 @@ type Manifest struct {
 	InstalledAt time.Time        `json:"installed_at"`
 	Assets      []releases.Asset `json:"assets"`
 	Probe       Probe            `json:"probe"`
-	// SizeBytes is what the build takes on disk, measured by List rather than stored.
+	// SizeBytes is what the build takes on disk, measured by List rather than stored. It is
+	// zero for an external build, whose directory is not all of it.
 	SizeBytes int64 `json:"size_bytes,omitempty"`
 	// Path is where an external build lives, and empty for one installed here.
 	Path string `json:"path,omitempty"`
