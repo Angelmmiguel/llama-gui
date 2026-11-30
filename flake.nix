@@ -22,26 +22,26 @@
     };
   } // flake-utils.lib.eachDefaultSystem (system: let
     pkgs = import nixpkgs { inherit system; };
+    llama-gui = pkgs.callPackage ./nix/package.nix { version = self.shortRev or "dirty"; };
+    # The test double as a llama.cpp build: bin/llama-server, for the module's test.
+    fakeLlamaServer = llama-gui.overrideAttrs {
+      pname = "fake-llama-server";
+      subPackages = [ "cmd/fake-llama-server" ];
+      preBuild = "";
+      postInstall = "mv $out/bin/fake-llama-server $out/bin/llama-server";
+      meta.mainProgram = "llama-server";
+    };
   in {
-    packages = nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux rec {
+    packages = nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+      inherit llama-gui;
       default = llama-gui;
-      llama-gui = pkgs.callPackage ./nix/package.nix { version = self.shortRev or "dirty"; };
-      # The test double as a llama.cpp build: bin/llama-server, for the module's test.
-      fake-llama-server = llama-gui.overrideAttrs {
-        pname = "fake-llama-server";
-        subPackages = [ "cmd/fake-llama-server" ];
-        preBuild = "";
-        postInstall = "mv $out/bin/fake-llama-server $out/bin/llama-server";
-        meta.mainProgram = "llama-server";
-      };
     };
 
     checks = nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
       nixos-module = import ./nix/test.nix {
-        inherit pkgs;
+        inherit pkgs fakeLlamaServer;
         module = self.nixosModules.default;
-        package = self.packages.${system}.llama-gui;
-        fakeLlamaServer = self.packages.${system}.fake-llama-server;
+        package = llama-gui;
       };
     };
 
