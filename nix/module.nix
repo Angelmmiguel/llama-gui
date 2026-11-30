@@ -8,7 +8,9 @@
 let
   cfg = config.services.llama-gui;
   stateDir = "/var/lib/llama-gui";
-  nvidia = lib.elem "nvidia" config.services.xserver.videoDrivers;
+  # The second is the headless driver, which is set up without videoDrivers.
+  nvidia =
+    lib.elem "nvidia" config.services.xserver.videoDrivers || config.hardware.nvidia.datacenter.enable;
 
   # The input of `llama-gui profiles sync`, which owns the profiles with this prefix.
   profilePrefix = "nixos-";
@@ -43,15 +45,20 @@ in
       # evaluation without it, and it is not in the binary cache.
       default = if nvidia then pkgs.pkgsCuda.llama-cpp else pkgs.llama-cpp;
       defaultText = lib.literalExpression ''
-        if lib.elem "nvidia" config.services.xserver.videoDrivers then pkgs.pkgsCuda.llama-cpp else pkgs.llama-cpp
+        if lib.elem "nvidia" config.services.xserver.videoDrivers || config.hardware.nvidia.datacenter.enable
+        then pkgs.pkgsCuda.llama-cpp
+        else pkgs.llama-cpp
       '';
       example = lib.literalExpression "pkgs.pkgsRocm.llama-cpp";
       description = ''
         The llama.cpp build that llama-gui runs. Its `bin` directory needs `llama-server`, and
         `llama-bench` for the Bench page.
 
-        The default is a CUDA build with the NVIDIA driver, for the architectures in
-        `nixpkgs.config.cudaCapabilities` if set and for all of them otherwise. Without it, the
+        The default is a CUDA build with the NVIDIA driver, whether from
+        `services.xserver.videoDrivers` or `hardware.nvidia.datacenter.enable`, for the
+        architectures in `nixpkgs.config.cudaCapabilities` if set and for all of them otherwise.
+        `pkgs.pkgsCuda.llama-cpp` is not in the NixOS binary cache, so it is built from source on
+        the machine unless a cache with CUDA packages is configured. Without the driver, the
         default is `pkgs.llama-cpp`, which `nixpkgs.config.rocmSupport` makes a ROCm build. Pick
         another such as `pkgs.pkgsRocm.llama-cpp` or `pkgs.llama-cpp.override { vulkanSupport = true; }`,
         or override one with `overrideAttrs` for another version or other build flags.
@@ -88,12 +95,13 @@ in
     };
 
     modelsDir = lib.mkOption {
-      type = lib.types.path;
+      # Not a path: `./models` would be copied into the store, which is read-only.
+      type = lib.types.str;
       default = "${stateDir}/models";
-      defaultText = lib.literalExpression ''"/var/lib/llama-gui/models"'';
+      example = "/mnt/models";
       description = ''
-        Directory of GGUF models. llama-gui downloads into it, so the service user must be able to
-        write it.
+        Directory of GGUF models, as an absolute path. llama-gui downloads into it, so the
+        service user must be able to write it.
       '';
     };
 
@@ -132,7 +140,9 @@ in
       type = lib.types.listOf lib.types.package;
       default = lib.optional nvidia config.hardware.nvidia.package.bin;
       defaultText = lib.literalExpression ''
-        lib.optional (lib.elem "nvidia" config.services.xserver.videoDrivers) config.hardware.nvidia.package.bin
+        lib.optional (
+          lib.elem "nvidia" config.services.xserver.videoDrivers || config.hardware.nvidia.datacenter.enable
+        ) config.hardware.nvidia.package.bin
       '';
       description = ''
         Packages on the service's `PATH`. llama-gui reads NVIDIA GPUs through `nvidia-smi`.
@@ -230,7 +240,25 @@ in
         Profiles made from the web app are left alone, but edits there to these are undone on the
         next run.
 
-        The first download of a large model can take a while, and the rebuild waits for it.
+        A sync that fails is tried again by itself, after 15 seconds at first and then less and
+        less often, up to every ten minutes.
+
+        The first download of a large model can take a while, and the rebuild waits for it unless
+        {option}`services.llama-gui.waitForProfiles` is off.
+      '';
+    };
+
+    waitForProfiles = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Whether starting `llama-gui-profiles.service` waits for the profiles to be synced, and so
+        whether a rebuild does. That includes the first download of their models, which for a large
+        one can take hours, and it is how a rebuild reports a profile that llama-gui rejects.
+
+        When off, the rebuild goes on as soon as the sync has started. The profiles appear as their
+        models arrive, and a failure shows in `systemctl status llama-gui-profiles` and the journal
+        instead.
       '';
     };
 
@@ -248,7 +276,13 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    assertions = lib.concatLists (
+    assertions = [
+      {
+        assertion = lib.hasPrefix "/" cfg.modelsDir;
+        message = "services.llama-gui.modelsDir must be an absolute path, not \"${cfg.modelsDir}\".";
+      }
+    ]
+    ++ lib.concatLists (
       lib.mapAttrsToList (alias: p: [
         {
           assertion = builtins.match "[A-Za-z0-9][A-Za-z0-9._:-]{0,127}" alias != null;
@@ -377,17 +411,31 @@ in
       restartTriggers = [ manifest ];
       environment = { inherit (config.systemd.services.llama-gui.environment) LLAMA_GUI_ADDR; };
       serviceConfig = {
-        Type = "oneshot";
+        # A oneshot is started once it has ended, and an exec one once it runs.
+        Type = if cfg.waitForProfiles then "oneshot" else "exec";
         RemainAfterExit = true;
         # llama-gui.service is up once its process has started, before it listens.
         ExecStartPre = pkgs.writeShellScript "llama-gui-wait" ''
           until ${lib.getExe cfg.package} healthcheck 2>/dev/null; do sleep 1; done
         '';
-        ExecStart = "${lib.getExe cfg.package} profiles sync --prefix ${profilePrefix} ${manifest}";
+        # It listens before its router runs, which loading and reloading a model need. A router
+        # that stays down, such as with no build yet, is not waited for beyond this.
+        ExecStart = "${lib.getExe cfg.package} profiles sync --prefix ${profilePrefix} --wait 60s ${manifest}";
         User = cfg.user;
         Group = cfg.group;
         # The first run downloads the models.
         TimeoutStartSec = "infinity";
+        # A sync fails on what passes, such as no network or a router still starting, and on
+        # what does not, such as a profile llama-gui rejects. So it is tried again for good, but
+        # ever less often, up to every ten minutes.
+        Restart = "on-failure";
+        RestartSec = "15s";
+        RestartSteps = 6;
+        RestartMaxDelaySec = "10min";
+        # systemd has no jitter for restarts, so a failed run lingers up to 15s more.
+        ExecStopPost = pkgs.writeShellScript "llama-gui-restart-jitter" ''
+          [ "$SERVICE_RESULT" = success ] || sleep $((RANDOM % 16))
+        '';
         PrivateTmp = true;
         ProtectHome = "read-only";
         ProtectSystem = "strict";

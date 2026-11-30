@@ -138,12 +138,13 @@ The default follows the machine:
 
 | Machine | Default |
 | --- | --- |
-| NVIDIA driver in `services.xserver.videoDrivers` | `pkgs.pkgsCuda.llama-cpp` |
+| NVIDIA driver, from `services.xserver.videoDrivers` or `hardware.nvidia.datacenter.enable` | `pkgs.pkgsCuda.llama-cpp` |
 | `nixpkgs.config.rocmSupport = true` | `pkgs.llama-cpp`, which is then the ROCm build |
 | Anything else | `pkgs.llama-cpp`, for the CPU |
 
-The CUDA build is unfree, which the NVIDIA driver already needs, and is not in the binary cache, so it
-compiles on the machine. It builds for every GPU architecture unless you narrow it, which is much faster:
+The CUDA build is unfree, which the NVIDIA driver already needs, and is not in the NixOS binary cache, so
+it compiles on the machine unless you have configured a cache that has CUDA packages. It builds for every
+GPU architecture unless you narrow it, which is much faster:
 
 ```nix
 nixpkgs.config.cudaCapabilities = [ "8.9" ];   # an RTX 40xx
@@ -216,11 +217,21 @@ After llama-gui starts and on every rebuild that changes them, `llama-gui-profil
 model, which the profile then uses), creates or replaces each profile under the id `nixos-<alias>`, reloads a changed one that is loaded, loads a `load_at_start` one that is not (the router only
 reads that flag when it starts, which can be before the profile exists or its model is downloaded) and
 deletes the `nixos-` profiles no longer declared. Running it again changes nothing. Profiles made in the web app stay, but edits there to declared
-ones are undone on the next run. The rebuild waits for the first download of a model, and once a model is
-on disk a machine without network keeps its profile as it is. For a GGUF put in the models directory some
-other way, give `file`, relative to it, instead of `model`.
+ones are undone on the next run. A profile that fails does not stop the others, but the unit fails and
+deletes nothing until every one goes through. A failed sync is tried again by itself, after 15 seconds at
+first and then less and less often, up to every ten minutes. Once a model is on disk a machine without network keeps its
+profile as it is. For a GGUF put in the models directory some other way, give `file`, relative to it,
+instead of `model`.
 
-The other options are `port`, `modelsDir`, `user`, `group` and `extraPackages`. `settings` takes any variable
+The rebuild waits for the sync, and with it for the first download of a model, which is also how it
+reports a profile that llama-gui rejects. For models that take hours, let the rebuild go on while the unit
+works, and look for failures in `systemctl status llama-gui-profiles` instead:
+
+```nix
+services.llama-gui.waitForProfiles = false;
+```
+
+The other options are `port`, `modelsDir` (an absolute path), `user`, `group` and `extraPackages`. `settings` takes any variable
 from the table below, and `environmentFile` takes secrets such as `LLAMA_GUI_HF_TOKEN`.
 
 ### Configuration
@@ -271,7 +282,7 @@ llama-gui models list               GGUF files on disk and whether they are load
 llama-gui models pull <repo> [file...]  download from Hugging Face
 llama-gui models rm <path>          delete a model
 llama-gui models load|unload <id>   control the router
-llama-gui profiles sync --prefix P <manifest.json>
+llama-gui profiles sync --prefix P [--wait 60s] <manifest.json>
                                     make the profiles with ids starting with P those of a manifest
 llama-gui healthcheck               used by the image's HEALTHCHECK
 ```

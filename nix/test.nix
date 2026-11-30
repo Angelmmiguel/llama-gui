@@ -40,8 +40,10 @@ pkgs.testers.runNixOSTest {
         };
       };
 
-      # Changes one profile and drops the other, for the sync unit to apply on a switch.
+      # Changes one profile and drops the other, for the sync unit to apply on a switch, which
+      # does not wait for it.
       specialisation.changed.configuration = {
+        services.llama-gui.waitForProfiles = false;
         services.llama-gui.profiles = lib.mkForce {
           small = {
             file = "small.gguf";
@@ -78,8 +80,15 @@ pkgs.testers.runNixOSTest {
         out = json.loads(machine.succeed(f"curl -sf {api}/profiles"))["profiles"]
         return {p["id"]: p for p in out}
 
+    # Started is synced only while a start waits for the sync, so look at the process.
+    def wait_synced():
+        machine.wait_until_succeeds(
+            'test "$(systemctl show -p SubState --value llama-gui-profiles)" = exited'
+        )
+
     def rerun_changes_nothing():
         machine.succeed("systemctl restart llama-gui-profiles.service")
+        wait_synced()
         inv = machine.succeed("systemctl show -p InvocationID --value llama-gui-profiles").strip()
         log = machine.succeed(f"journalctl -o cat _SYSTEMD_INVOCATION_ID={inv}")
         assert "up to date" in log, log
@@ -104,7 +113,8 @@ pkgs.testers.runNixOSTest {
     )
 
     machine.succeed("/run/booted-system/specialisation/changed/bin/switch-to-configuration test")
-    machine.wait_for_unit("llama-gui-profiles.service")
+    machine.succeed('test "$(systemctl show -p Type --value llama-gui-profiles)" = exec')
+    wait_synced()
     ps = profiles()
     assert "nixos-gone" not in ps, ps
     assert ps["nixos-small"]["ctx_size"] == 8192 and "flash_attn" not in ps["nixos-small"], ps
