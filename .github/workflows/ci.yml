@@ -125,11 +125,28 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  nix:
+    name: Nix package and NixOS module
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      # Builds the package, so a change to go.sum or pnpm-lock.yaml that leaves
+      # the hashes in nix/package.nix behind fails here, and boots the module
+      # in a VM, with the KVM the action sets up.
+      - name: Flake check
+        run: nix flake check --print-build-logs
+
   publish:
     name: Publish image
     # Only after the whole suite is green on this commit, and only for a push:
     # a pull request must not publish.
-    needs: [backend, web, e2e]
+    needs: [backend, web, e2e, nix]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:

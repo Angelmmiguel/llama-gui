@@ -71,6 +71,8 @@ export interface ServerStatus {
 	/** Why the first install is waiting to try again. */
 	install_issue?: { error: string; rate_limited: boolean; retry_at: string };
 	active_build?: { id: string; tag: string; backend: string } | null;
+	/** The build comes from LLAMA_GUI_LLAMA_DIR, probed yet or not: nothing to install or switch. */
+	external_build?: boolean;
 	models_loaded?: number;
 	update_available?: boolean;
 	update?: UpdateInfo;
@@ -139,6 +141,8 @@ export interface BuildManifest {
 	supported?: boolean;
 	/** On disk. */
 	size_bytes?: number;
+	/** Where an external build lives (LLAMA_GUI_LLAMA_DIR); absent for one llama-gui installed. */
+	path?: string;
 }
 
 /** A backend a release can be installed with. */

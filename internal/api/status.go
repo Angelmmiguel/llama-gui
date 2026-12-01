@@ -28,11 +28,13 @@ type statusResponse struct {
 	// LogVerbosity is the -lv level the router runs with.
 	LogVerbosity int `json:"log_verbosity"`
 	// RouterSince is when the router entered its current state.
-	RouterSince     time.Time         `json:"router_since"`
-	PID             int               `json:"pid,omitempty"`
-	RestartCount    int               `json:"restart_count"`
-	LastError       string            `json:"last_error,omitempty"`
-	ActiveBuild     *activeBuild      `json:"active_build"`
+	RouterSince  time.Time    `json:"router_since"`
+	PID          int          `json:"pid,omitempty"`
+	RestartCount int          `json:"restart_count"`
+	LastError    string       `json:"last_error,omitempty"`
+	ActiveBuild  *activeBuild `json:"active_build"`
+	// ExternalBuild is set when the build comes from LLAMA_GUI_LLAMA_DIR, probed or not.
+	ExternalBuild   bool              `json:"external_build"`
 	ModelsLoaded    int               `json:"models_loaded"`
 	UpdateAvailable bool              `json:"update_available"`
 	Update          builds.UpdateInfo `json:"update"`
@@ -59,6 +61,7 @@ func (a *api) status(w http.ResponseWriter, r *http.Request) {
 		PID:           st.PID,
 		RestartCount:  st.RestartCount,
 		LastError:     st.LastError,
+		ExternalBuild: a.Builds.External(),
 		Update:        a.Updates(r.Context()),
 	}
 	resp.UpdateAvailable = resp.Update.Available

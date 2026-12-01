@@ -64,15 +64,24 @@ func doctor(args []string, getenv func(string) string, stdout, stderr io.Writer)
 	}
 	r := &report{w: stdout}
 	ctx := context.Background()
-	checkBuildsDir(r, cfg.Builds)
+	// An external build leaves the builds directory alone, and so does doctor.
+	disks := []string{cfg.Data, cfg.Models}
+	if cfg.LlamaDir == "" {
+		checkBuildsDir(r, cfg.Builds)
+		disks = []string{cfg.Data, cfg.Builds, cfg.Models}
+	}
 	checkDataDir(r, cfg.Data)
 	checkModelsDir(r, cfg.Models)
 
-	snap := hardware.NewDetector(cfg.Data, cfg.Builds, cfg.Models).Detect(ctx)
+	snap := hardware.NewDetector(disks...).Detect(ctx)
 	checkDisks(r, snap.Disks)
 	checkGPUs(r, snap)
 	checkNetwork(ctx, r)
-	checkActiveBuild(ctx, r, cfg)
+	if cfg.LlamaDir != "" {
+		checkExternalBuild(ctx, r, cfg.LlamaDir, len(snap.GPUs) > 0 || len(snap.RenderNodes) > 0)
+	} else {
+		checkActiveBuild(ctx, r, cfg)
+	}
 
 	if r.failed {
 		return 1
@@ -199,15 +208,34 @@ func checkActiveBuild(ctx context.Context, r *report, cfg config.Config) {
 		return
 	}
 	r.pass("active build", "%s runs: %s", id, out)
-	checkBuildDevices(ctx, r, id, filepath.Join(cfg.Builds, id, "llama-server"))
+	if !strings.HasSuffix(id, "-"+builds.BackendCPU) {
+		checkBuildDevices(ctx, r, id, filepath.Join(cfg.Builds, id, "llama-server"),
+			"check that the container has the GPU and its compute libraries")
+	}
+}
+
+// checkExternalBuild checks the build in LLAMA_GUI_LLAMA_DIR, the one serve would run whatever
+// the database says. Nothing says whether it is a GPU build, so listing no device is only
+// worth a warning on a machine with a GPU.
+func checkExternalBuild(ctx context.Context, r *report, dir string, hasGPU bool) {
+	bin := filepath.Join(dir, "llama-server")
+	out, err := runVersion(ctx, bin)
+	if err != nil {
+		r.fail("active build", "the external build in %s does not run: %v: %s", dir, err, out)
+		return
+	}
+	r.pass("active build", "the external build in %s runs: %s", dir, out)
+	hint := ""
+	if hasGPU {
+		hint = "check that it is built for this GPU and finds the driver's libraries"
+	}
+	checkBuildDevices(ctx, r, "the external build", bin, hint)
 }
 
 // checkBuildDevices catches a GPU build that runs but sees no GPU: llama-server starts all the same
-// and quietly generates on the CPU, so nothing else would look wrong.
-func checkBuildDevices(ctx context.Context, r *report, id, bin string) {
-	if strings.HasSuffix(id, "-"+builds.BackendCPU) {
-		return
-	}
+// and quietly generates on the CPU, so nothing else would look wrong. The hint is what to look at,
+// and without one seeing no GPU is as expected.
+func checkBuildDevices(ctx context.Context, r *report, id, bin, hint string) {
 	ctx, cancel := context.WithTimeout(ctx, doctorExecTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "--list-devices")
@@ -224,7 +252,10 @@ func checkBuildDevices(ctx context.Context, r *report, id, bin string) {
 	}
 	devices := builds.ParseDevices(out.Bytes())
 	if len(devices) == 0 {
-		r.warn("gpu devices", "%s sees no GPU, so models will run on the CPU: check that the container has the GPU and its compute libraries", id)
+		if hint == "" {
+			return
+		}
+		r.warn("gpu devices", "%s sees no GPU, so models will run on the CPU: %s", id, hint)
 		return
 	}
 	r.pass("gpu devices", "%s", strings.Join(devices, "; "))

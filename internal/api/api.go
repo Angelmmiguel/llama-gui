@@ -48,6 +48,9 @@ type Server interface {
 type Builds interface {
 	List() ([]builds.Manifest, error)
 	Active(ctx context.Context) (string, error)
+	// External reports whether the one build is made elsewhere: nothing can be installed,
+	// switched to or removed.
+	External() bool
 	Get(id string) (builds.Manifest, error)
 	Jobs() []builds.Job
 	Install(ctx context.Context, version, backend string) (builds.Job, error)
@@ -323,7 +326,7 @@ func (a *api) fail(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrNotFound), errors.Is(err, builds.ErrNotFound), errors.Is(err, builds.ErrJobNotFound),
 		errors.Is(err, releases.ErrNotFound), errors.Is(err, builds.ErrNoAsset), errors.Is(err, bench.ErrModel):
 		status = http.StatusNotFound
-	case errors.Is(err, store.ErrConflict), errors.Is(err, builds.ErrActiveBuild), errors.Is(err, builds.ErrUnsupportedBuild),
+	case errors.Is(err, store.ErrConflict), errors.Is(err, builds.ErrActiveBuild), errors.Is(err, builds.ErrExternal), errors.Is(err, builds.ErrUnsupportedBuild),
 		errors.Is(err, supervisor.ErrNoBuild), errors.Is(err, bench.ErrBusy), errors.Is(err, bench.ErrNotRunning), errors.Is(err, bench.ErrUnsupported):
 		status = http.StatusConflict
 	case errors.Is(err, errNotRunning), errors.Is(err, builds.ErrClosed), errors.Is(err, supervisor.ErrStopped):

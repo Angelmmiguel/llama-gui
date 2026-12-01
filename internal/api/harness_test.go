@@ -51,6 +51,7 @@ func (f *fakeServer) Restart(context.Context) error {
 type fakeBuilds struct {
 	list       []builds.Manifest
 	active     string
+	external   bool
 	jobs       []builds.Job
 	installErr error
 	job        builds.Job
@@ -62,6 +63,7 @@ func (f *fakeBuilds) List() ([]builds.Manifest, error) { return f.list, f.err }
 func (f *fakeBuilds) Active(context.Context) (string, error) {
 	return f.active, nil
 }
+func (f *fakeBuilds) External() bool { return f.external }
 func (f *fakeBuilds) Get(id string) (builds.Manifest, error) {
 	for _, m := range f.list {
 		if m.ID == id {
